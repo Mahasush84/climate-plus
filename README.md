@@ -39,7 +39,9 @@ People need a simple, accessible tool that answers: **"Based on tomorrow's weath
 
 ---
 
-## 💡 What It Does
+## 💡 What It Does (Solution)
+
+**SajagGuard AI** is a fast, zero-setup web application that transforms live weather and terrain telemetry into a clear **0–100 Risk Assessment** and an **Actionable Safety Checklist**. It serves as a preliminary rapid-assessment and awareness tool for homeowners, local ward offices, or community volunteers—not a replacement for certified civil engineers.
 
 SajagGuard AI brings hyper-local site context, live weather telemetry, and official river forecasts into one dashboard:
 
