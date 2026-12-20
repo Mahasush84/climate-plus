@@ -529,6 +529,100 @@ async function deleteHistoryItem(id) {
   } catch (_) {}
 }
 
+async function reverseGeocode(lat, lng) {
+  if (backendAvailable) {
+    try {
+      const res = await fetch(`/api/reverse-geocode?lat=${lat}&lng=${lng}`, { cache: 'no-store' });
+      if (res.ok) {
+        const data = await res.json();
+        if (data && data.label) return data.label;
+      }
+    } catch (_) {}
+  } else {
+    try {
+      const res = await fetch(
+        `https://nominatim.openstreetmap.org/reverse?lat=${lat}&lon=${lng}&format=jsonv2&zoom=14&accept-language=en`
+      );
+      if (res.ok) {
+        const data = await res.json();
+        const addr = data.address || {};
+        const parts = [];
+        for (const key of ['suburb', 'neighbourhood', 'village', 'town', 'city', 'municipality', 'county', 'state']) {
+          if (addr[key] && !parts.includes(addr[key])) parts.push(addr[key]);
+          if (parts.length >= 2) break;
+        }
+        if (parts.length > 0) return parts.join(', ');
+      }
+    } catch (_) {}
+  }
+  return 'Your Current Location';
+}
+
+function detectAndLoadCurrentLocation(isAutoStart = false) {
+  const status = document.getElementById('statusMsg');
+  const locBtn = document.getElementById('myLocationBtn');
+  const locLabel = document.getElementById('locationLabel');
+
+  if (!navigator.geolocation) {
+    if (isAutoStart) {
+      setCoords(27.7172, 85.3240, 'Kathmandu Valley (Default)');
+      status.classList.remove('hidden');
+      status.textContent = 'Geolocation is not supported in this browser — showing Kathmandu Valley. You can search any location.';
+      runAnalysis();
+    } else {
+      alert('Geolocation is not supported by your browser.');
+    }
+    return;
+  }
+
+  if (locBtn) {
+    locBtn.disabled = true;
+    locBtn.textContent = 'Locating...';
+  }
+  if (isAutoStart && locLabel) {
+    locLabel.textContent = 'Requesting your current location...';
+  }
+  status.classList.remove('hidden');
+  status.textContent = 'Detecting your current location for the map and live forecast...';
+
+  navigator.geolocation.getCurrentPosition(
+    async (pos) => {
+      const lat = pos.coords.latitude;
+      const lng = pos.coords.longitude;
+      const placeName = await reverseGeocode(lat, lng);
+      const fullLabel = placeName === 'Your Current Location'
+        ? placeName
+        : `${placeName} (Current Location)`;
+      setCoords(lat, lng, fullLabel);
+      if (locBtn) {
+        locBtn.disabled = false;
+        locBtn.textContent = '🎯 Use My Location';
+      }
+      await runAnalysis();
+    },
+    async () => {
+      if (locBtn) {
+        locBtn.disabled = false;
+        locBtn.textContent = '🎯 Use My Location';
+      }
+      if (isAutoStart) {
+        setCoords(27.7172, 85.3240, 'Kathmandu Valley (Default)');
+        status.classList.remove('hidden');
+        status.textContent = 'Location access unavailable or declined — showing Kathmandu Valley. Search or click "Use My Location" anytime.';
+        await runAnalysis();
+      } else {
+        status.classList.remove('hidden');
+        status.textContent = 'Could not access your location. Please allow location permission in the browser or search manually.';
+      }
+    },
+    {
+      enableHighAccuracy: true,
+      timeout: 8000,
+      maximumAge: 60000
+    }
+  );
+}
+
 function downloadReport() {
   if (!lastReport) {
     alert('Please run an analysis first!');
@@ -547,6 +641,7 @@ function downloadReport() {
   URL.revokeObjectURL(url);
 }
 
-document.addEventListener('DOMContentLoaded', () => {
-  checkBackend();
+document.addEventListener('DOMContentLoaded', async () => {
+  await checkBackend();
+  detectAndLoadCurrentLocation(true);
 });

@@ -609,6 +609,54 @@ class SajagGuardHandler(BaseHTTPRequestHandler):
                 self.send_error_json("Search request failed.", status=502)
             return
 
+        if path == "/api/reverse-geocode":
+            try:
+                lat = float((query.get("lat") or [""])[0])
+                lng = float((query.get("lng") or [""])[0])
+            except (TypeError, ValueError):
+                self.send_error_json("Valid numeric 'lat' and 'lng' are required.", status=400)
+                return
+            if not (-90 <= lat <= 90 and -180 <= lng <= 180):
+                self.send_error_json("Coordinates out of valid range.", status=400)
+                return
+            params = urllib.parse.urlencode(
+                {
+                    "lat": f"{lat:.5f}",
+                    "lon": f"{lng:.5f}",
+                    "format": "jsonv2",
+                    "zoom": "14",
+                    "accept-language": "en",
+                }
+            )
+            url = f"https://nominatim.openstreetmap.org/reverse?{params}"
+            try:
+                data = fetch_json(url, timeout=6)
+                addr = data.get("address") or {}
+                parts = []
+                for key in ("suburb", "neighbourhood", "village", "town", "city", "municipality", "county", "state"):
+                    val = addr.get(key)
+                    if val and val not in parts:
+                        parts.append(val)
+                    if len(parts) >= 2:
+                        break
+                label = ", ".join(parts) if parts else (data.get("name") or f"Your Location ({lat:.4f}, {lng:.4f})")
+                self.send_json(
+                    {
+                        "label": label,
+                        "display_name": data.get("display_name") or label,
+                        "country": addr.get("country"),
+                    }
+                )
+            except Exception:
+                self.send_json(
+                    {
+                        "label": "Your Current Location",
+                        "display_name": f"{lat:.4f}, {lng:.4f}",
+                        "country": None,
+                    }
+                )
+            return
+
         if path == "/api/history":
             limit_raw = (query.get("limit") or ["10"])[0]
             try:

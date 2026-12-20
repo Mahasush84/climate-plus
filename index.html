@@ -68,11 +68,21 @@
       <!-- LEFT COLUMN: INPUTS -->
       <div class="lg:col-span-5 glass-card rounded-2xl p-5 space-y-5">
         <div>
-          <h3 class="text-lg font-bold text-white flex items-center gap-2">
-            <span>📍</span> 1. Site Location & Demo Presets
-          </h3>
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h3 class="text-lg font-bold text-white flex items-center gap-2">
+              <span>📍</span> 1. Site Location & Demo Presets
+            </h3>
+            <button
+              id="myLocationBtn"
+              type="button"
+              onclick="detectAndLoadCurrentLocation(false)"
+              class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-400/40 transition no-print"
+            >
+              🎯 Use My Location
+            </button>
+          </div>
           <p class="text-xs text-slate-400 mt-1">
-            Load a quick demo scenario, search a place in Nepal, or enter coordinates.
+            Starts with your current location on the map. You can change it anytime by searching, entering coordinates, or picking a preset.
           </p>
         </div>
 
@@ -241,7 +251,7 @@
             <div>
               <h3 class="text-lg font-bold text-white">Risk Evaluation Dashboard</h3>
               <p id="locationLabel" class="text-xs text-slate-400">
-                Selected: Kathmandu Valley (27.7172, 85.3240)
+                Detecting your current location...
               </p>
             </div>
             <div class="flex gap-2 no-print">
