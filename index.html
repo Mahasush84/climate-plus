@@ -1,0 +1,738 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SajagGuard AI — Nepal Climate, Weather & Disaster Risk Evaluator</title>
+
+  <!-- Tailwind CSS via CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'system-ui', '-apple-system', 'sans-serif']
+          }
+        }
+      }
+    };
+  </script>
+
+  <style>
+    html { scroll-behavior: smooth; }
+    body {
+      background: #0b132b;
+      color: #f1f5f9;
+      font-family: Inter, system-ui, -apple-system, sans-serif;
+    }
+    .glass-card {
+      background: rgba(17, 29, 58, 0.85);
+      border: 1px solid rgba(148, 163, 184, 0.18);
+      backdrop-filter: blur(8px);
+    }
+    .gauge-ring {
+      transition: stroke-dashoffset 0.9s ease-out, stroke 0.5s ease;
+    }
+    @media print {
+      body { background: #fff !important; color: #111 !important; }
+      .no-print { display: none !important; }
+      .glass-card {
+        background: #fff !important;
+        border: 1px solid #cbd5e1 !important;
+        color: #111 !important;
+      }
+    }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col">
+
+  <!-- HEADER -->
+  <header class="border-b border-slate-800 bg-slate-950/90 sticky top-0 z-50 no-print">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-4">
+      <div class="flex items-center gap-3">
+        <div class="w-10 h-10 rounded-xl bg-emerald-500/20 border border-emerald-400/40 flex items-center justify-center text-xl">
+          🌍
+        </div>
+        <div>
+          <h1 class="text-lg sm:text-xl font-bold tracking-tight text-white">
+            SajagGuard <span class="text-emerald-400">AI</span>
+          </h1>
+          <p class="text-xs text-slate-400">
+            Combining Satellite Coordinates, Tomorrow's Forecast & Ground-Level Photos
+          </p>
+        </div>
+      </div>
+
+      <nav class="flex items-center gap-4 text-sm text-slate-300">
+        <a href="#evaluator" class="hover:text-emerald-400 transition">Risk Evaluator</a>
+        <a href="#forecast" class="hover:text-emerald-400 transition">Tomorrow's Forecast</a>
+        <a href="#icimod" class="hover:text-emerald-400 transition">ICIMOD Flood Tool</a>
+      </nav>
+    </div>
+  </header>
+
+  <!-- HERO BANNER -->
+  <section class="bg-gradient-to-br from-slate-900 via-[#0d2240] to-teal-950 border-b border-slate-800 py-8 px-4">
+    <div class="max-w-5xl mx-auto text-center">
+      <span class="inline-block px-3 py-1 rounded-full text-xs font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-400/30 mb-3">
+        No API Key Needed · Google Maps + Live Open-Meteo & Open-Elevation
+      </span>
+      <h2 class="text-2xl sm:text-4xl font-extrabold text-white tracking-tight">
+        Stay Alert. Check Tomorrow’s Weather, Flood & Landslide Risk.
+      </h2>
+      <p class="text-slate-300 mt-3 max-w-2xl mx-auto text-sm sm:text-base">
+        Search any place in Nepal or enter coordinates, upload multiple photos of your house or surrounding area,
+        and get an instant climate & disaster risk assessment powered by live weather telemetry.
+      </p>
+    </div>
+  </section>
+
+  <!-- MAIN CONTENT -->
+  <main id="evaluator" class="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-8 space-y-8">
+
+    <!-- 2-COLUMN EVALUATOR -->
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+
+      <!-- LEFT COLUMN: INPUTS -->
+      <div class="lg:col-span-5 glass-card rounded-2xl p-5 space-y-5">
+        <div>
+          <h3 class="text-lg font-bold text-white flex items-center gap-2">
+            <span>📍</span> 1. Site Location & Demo Presets
+          </h3>
+          <p class="text-xs text-slate-400 mt-1">
+            Load a quick demo scenario, search a place in Nepal, or enter coordinates.
+          </p>
+        </div>
+
+        <!-- DEMO PRESETS -->
+        <div class="grid grid-cols-2 gap-2 no-print">
+          <button
+            type="button"
+            onclick="loadPreset('hillside')"
+            class="px-3 py-2 rounded-lg text-xs font-semibold bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 transition text-left"
+          >
+            ⛰️ Preset A: Lalitpur Hillside<br>
+            <span class="font-normal text-amber-200/80">High Landslide Profile</span>
+          </button>
+          <button
+            type="button"
+            onclick="loadPreset('riverbank')"
+            class="px-3 py-2 rounded-lg text-xs font-semibold bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 transition text-left"
+          >
+            🌊 Preset B: Kuleshwor Riverbank<br>
+            <span class="font-normal text-cyan-200/80">High Flood Profile</span>
+          </button>
+        </div>
+
+        <!-- LOCATION SEARCH -->
+        <form onsubmit="searchPlace(event)" class="flex gap-2 no-print">
+          <input
+            id="searchInput"
+            type="text"
+            placeholder="Search a place in Nepal (e.g. Birgunj, Pokhara)..."
+            class="flex-1 bg-slate-900/90 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white placeholder-slate-400 focus:outline-none focus:border-emerald-400"
+          />
+          <button
+            type="submit"
+            class="px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-sm transition"
+          >
+            Search
+          </button>
+        </form>
+        <div id="searchResults" class="hidden space-y-1 max-h-40 overflow-y-auto"></div>
+
+        <!-- KEYLESS GOOGLE MAPS EMBED -->
+        <iframe
+          id="googleMapFrame"
+          class="w-full h-[360px] rounded-xl border border-slate-700 bg-slate-900"
+          loading="lazy"
+          allowfullscreen
+          referrerpolicy="no-referrer-when-downgrade"
+          src="https://maps.google.com/maps?q=27.7172,85.3240&z=13&output=embed"
+        ></iframe>
+
+        <!-- COORDINATE INPUTS -->
+        <div class="grid grid-cols-3 gap-2 text-xs">
+          <div>
+            <label class="block text-slate-400 mb-1">Latitude</label>
+            <input
+              id="latInput"
+              type="number"
+              step="0.0001"
+              value="27.7172"
+              onchange="updateMarkerFromInputs()"
+              class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-white"
+            />
+          </div>
+          <div>
+            <label class="block text-slate-400 mb-1">Longitude</label>
+            <input
+              id="lngInput"
+              type="number"
+              step="0.0001"
+              value="85.3240"
+              onchange="updateMarkerFromInputs()"
+              class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-white"
+            />
+          </div>
+          <div>
+            <label class="block text-slate-400 mb-1">Elevation (m)</label>
+            <input
+              id="elevInput"
+              type="text"
+              value="—"
+              readonly
+              class="w-full bg-slate-900/60 border border-slate-700 rounded-lg px-2 py-1.5 text-emerald-300 font-semibold"
+            />
+          </div>
+        </div>
+
+        <!-- HAZARD FOCUS -->
+        <div>
+          <label class="block text-xs font-semibold text-slate-300 mb-2">
+            2. Hazard Focus
+          </label>
+          <div class="grid grid-cols-3 gap-2 text-xs">
+            <button type="button" data-focus="combined" onclick="setFocus('combined')" class="focus-btn py-2 px-2 rounded-lg border font-semibold transition bg-emerald-500/20 border-emerald-400 text-emerald-300">
+              Combined
+            </button>
+            <button type="button" data-focus="landslide" onclick="setFocus('landslide')" class="focus-btn py-2 px-2 rounded-lg border font-semibold transition bg-slate-900 border-slate-700 text-slate-300">
+              Landslide
+            </button>
+            <button type="button" data-focus="flood" onclick="setFocus('flood')" class="focus-btn py-2 px-2 rounded-lg border font-semibold transition bg-slate-900 border-slate-700 text-slate-300">
+              Flood
+            </button>
+          </div>
+        </div>
+
+        <!-- MULTIPLE PHOTO UPLOAD -->
+        <div>
+          <div class="flex items-center justify-between mb-2">
+            <label class="block text-xs font-semibold text-slate-300">
+              3. Upload Photos of Your House / Area (Optional)
+            </label>
+            <span id="photoCountLabel" class="text-[11px] text-emerald-300 font-semibold">0 photos added</span>
+          </div>
+          <label
+            for="photoInput"
+            class="block border-2 border-dashed border-slate-600 hover:border-emerald-400 rounded-xl p-4 text-center cursor-pointer transition bg-slate-900/50"
+          >
+            <input id="photoInput" type="file" accept="image/*" multiple class="hidden" onchange="handlePhotos(event)" />
+            <div class="text-2xl mb-1">📷</div>
+            <p class="text-xs text-slate-300 font-medium">
+              Click to add one or multiple photos (.jpg, .png)
+            </p>
+            <p class="text-[11px] text-slate-500 mt-0.5">
+              You can click again to add more photos without deleting previous ones
+            </p>
+          </label>
+          <div id="photoPreview" class="grid grid-cols-3 gap-2 mt-3"></div>
+          <button
+            id="clearPhotosBtn"
+            type="button"
+            onclick="clearAllPhotos()"
+            class="hidden mt-2 text-[11px] text-rose-300 hover:text-rose-200 underline no-print"
+          >
+            Clear all photos
+          </button>
+        </div>
+
+        <!-- PRIMARY CTA -->
+        <button
+          id="analyzeBtn"
+          type="button"
+          onclick="runAnalysis()"
+          class="w-full py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-sm tracking-wide transition shadow-lg shadow-emerald-900/40 no-print"
+        >
+          ⚡ Run Weather, Flood & Landslide Risk Analysis
+        </button>
+
+        <p id="statusMsg" class="text-xs text-center text-emerald-300 hidden"></p>
+      </div>
+
+      <!-- RIGHT COLUMN: RESULTS DASHBOARD -->
+      <div class="lg:col-span-7 space-y-6">
+
+        <!-- OVERALL RISK GAUGE CARD -->
+        <div class="glass-card rounded-2xl p-6">
+          <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+            <div>
+              <h3 class="text-lg font-bold text-white">Risk Evaluation Dashboard</h3>
+              <p id="locationLabel" class="text-xs text-slate-400">
+                Selected: Kathmandu Valley (27.7172, 85.3240)
+              </p>
+            </div>
+            <div class="flex gap-2 no-print">
+              <button onclick="downloadReport('json')" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs font-semibold text-slate-200">
+                Export JSON
+              </button>
+              <button onclick="window.print()" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs font-semibold text-slate-200">
+                Print / PDF
+              </button>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-6 items-center">
+            <!-- SVG GAUGE -->
+            <div class="flex flex-col items-center">
+              <div class="relative w-36 h-36">
+                <svg class="w-full h-full -rotate-90" viewBox="0 0 120 120">
+                  <circle cx="60" cy="60" r="50" stroke="#1e293b" stroke-width="12" fill="none" />
+                  <circle
+                    id="gaugeCircle"
+                    class="gauge-ring"
+                    cx="60" cy="60" r="50"
+                    stroke="#10b981"
+                    stroke-width="12"
+                    stroke-linecap="round"
+                    fill="none"
+                    stroke-dasharray="314"
+                    stroke-dashoffset="314"
+                  />
+                </svg>
+                <div class="absolute inset-0 flex flex-col items-center justify-center">
+                  <span id="riskScoreText" class="text-3xl font-extrabold text-white">--</span>
+                  <span class="text-[11px] text-slate-400">/ 100</span>
+                </div>
+              </div>
+              <span id="riskBadge" class="mt-2 px-3 py-1 rounded-full text-xs font-bold bg-slate-800 text-slate-300">
+                Ready to Analyze
+              </span>
+            </div>
+
+            <!-- BREAKDOWN BARS -->
+            <div class="md:col-span-2 space-y-4">
+              <div>
+                <div class="flex justify-between text-xs mb-1">
+                  <span class="text-slate-300 font-semibold">🌊 Flood & Waterlogging Risk (Tomorrow)</span>
+                  <span id="floodScoreText" class="font-bold text-cyan-300">—</span>
+                </div>
+                <div class="w-full h-2.5 bg-slate-800 rounded-full overflow-hidden">
+                  <div id="floodBar" class="h-full bg-cyan-400 transition-all duration-700" style="width: 0%"></div>
+                </div>
+              </div>
+
+              <div>
+                <div class="flex justify-between text-xs mb-1">
+                  <span class="text-slate-300 font-semibold">⛰️ Landslide & Slope Risk (Tomorrow)</span>
+                  <span id="landslideScoreText" class="font-bold text-amber-300">—</span>
+                </div>
+                <div class="w-full h-2.5 bg-slate-800 rounded-full overflow-hidden">
+                  <div id="landslideBar" class="h-full bg-amber-400 transition-all duration-700" style="width: 0%"></div>
+                </div>
+              </div>
+
+              <div>
+                <div class="flex justify-between text-xs mb-1">
+                  <span class="text-slate-300 font-semibold">🏠 Uploaded Media / Local Evidence Weight</span>
+                  <span id="mediaScoreText" class="font-bold text-emerald-300">—</span>
+                </div>
+                <div class="w-full h-2.5 bg-slate-800 rounded-full overflow-hidden">
+                  <div id="mediaBar" class="h-full bg-emerald-400 transition-all duration-700" style="width: 0%"></div>
+                </div>
+              </div>
+
+              <p class="text-[11px] text-slate-400">
+                Scores combine live <strong>Open-Meteo</strong> rainfall forecasts, <strong>Open-Elevation</strong> terrain height, and uploaded photo presence.
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <!-- TOMORROW'S WEATHER FORECAST -->
+        <div id="forecast" class="glass-card rounded-2xl p-6">
+          <div class="flex items-center justify-between mb-4">
+            <h3 class="text-base font-bold text-white">🌤️ Live Weather & Tomorrow’s Forecast</h3>
+            <span id="forecastDate" class="text-xs text-emerald-300 font-semibold">Source: Open-Meteo</span>
+          </div>
+
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
+            <div class="bg-slate-900/70 rounded-xl p-3 border border-slate-800">
+              <p class="text-[11px] text-slate-400">Current Temp</p>
+              <p id="currTemp" class="text-xl font-bold text-white mt-1">—</p>
+            </div>
+            <div class="bg-slate-900/70 rounded-xl p-3 border border-slate-800">
+              <p class="text-[11px] text-slate-400">Tomorrow Max / Min</p>
+              <p id="tomTemp" class="text-lg font-bold text-amber-300 mt-1">—</p>
+            </div>
+            <div class="bg-slate-900/70 rounded-xl p-3 border border-slate-800">
+              <p class="text-[11px] text-slate-400">Tomorrow Rain</p>
+              <p id="tomRain" class="text-xl font-bold text-cyan-300 mt-1">—</p>
+            </div>
+            <div class="bg-slate-900/70 rounded-xl p-3 border border-slate-800">
+              <p class="text-[11px] text-slate-400">Rain Chance / Wind</p>
+              <p id="tomWind" class="text-sm font-bold text-emerald-300 mt-2">—</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- FINDINGS & MITIGATION -->
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+          <div class="glass-card rounded-2xl p-5">
+            <h3 class="text-sm font-bold text-white mb-3">🔍 Detected Factors & Site Notes</h3>
+            <ul id="findingsList" class="space-y-2 text-xs text-slate-300">
+              <li class="text-slate-500">Click "Run Weather, Flood & Landslide Risk Analysis" to inspect this location.</li>
+            </ul>
+          </div>
+
+          <div class="glass-card rounded-2xl p-5">
+            <h3 class="text-sm font-bold text-white mb-3">🛡️ Actionable Safety Checklist</h3>
+            <ul id="mitigationList" class="space-y-2 text-xs text-slate-300">
+              <li class="text-slate-500">Recommendations tailored to your risk level will appear here.</li>
+            </ul>
+          </div>
+        </div>
+
+      </div>
+    </div>
+
+    <!-- OFFICIAL ICIMOD TOOL SECTION -->
+    <section id="icimod" class="glass-card rounded-2xl p-6 space-y-4">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h3 class="text-lg font-bold text-white">🌊 Official ICIMOD Nepal Flash Flood Prediction Tool</h3>
+          <p class="text-xs text-slate-400">
+            54-hour river-segment flood forecasts across Nepal from ICIMOD / SERVIR-HKH.
+          </p>
+        </div>
+        <a
+          href="https://tethys.icimod.org/apps/flashfloodnp/"
+          target="_blank"
+          rel="noreferrer"
+          class="px-4 py-2 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/40 text-cyan-200 text-xs font-semibold no-print"
+        >
+          Open Official Tool ↗
+        </a>
+      </div>
+      <div class="rounded-xl border border-slate-700 bg-slate-900/70 p-5 text-xs text-slate-300">
+        <p>
+          Note: The official ICIMOD portal restricts embedding inside third-party pages for security. Click
+          <strong class="text-cyan-300">Open Official Tool ↗</strong> above to view live river-segment flood forecasts directly in a new tab.
+        </p>
+      </div>
+    </section>
+
+  </main>
+
+  <footer class="border-t border-slate-800 py-5 px-4 text-center text-xs text-slate-400">
+    <p>© 2026 SajagGuard AI · Student Prototype combining TerraGuard AI & Sajag Nepal</p>
+    <p class="mt-1 text-slate-500">
+      Disclaimer: Prototype for climate awareness only. Not an official warning system—always follow Nepal DHM and local authorities.
+    </p>
+  </footer>
+
+  <script>
+    let currentFocus = 'combined';
+    let uploadedPhotos = [];
+    let lastReport = null;
+
+    function setCoords(lat, lng, label) {
+      const latNum = Number(lat).toFixed(4);
+      const lngNum = Number(lng).toFixed(4);
+      document.getElementById('latInput').value = latNum;
+      document.getElementById('lngInput').value = lngNum;
+
+      if (label) {
+        document.getElementById('locationLabel').textContent =
+          `Selected: ${label} (${latNum}, ${lngNum})`;
+      }
+
+      document.getElementById('googleMapFrame').src =
+        `https://maps.google.com/maps?q=${latNum},${lngNum}&z=15&output=embed`;
+    }
+
+    function updateMarkerFromInputs() {
+      const lat = parseFloat(document.getElementById('latInput').value);
+      const lng = parseFloat(document.getElementById('lngInput').value);
+      if (!isNaN(lat) && !isNaN(lng)) {
+        setCoords(lat, lng, 'Manual Coordinates');
+      }
+    }
+
+    function setFocus(focus) {
+      currentFocus = focus;
+      document.querySelectorAll('.focus-btn').forEach(btn => {
+        const active = btn.dataset.focus === focus;
+        btn.className = active
+          ? 'focus-btn py-2 px-2 rounded-lg border font-semibold transition bg-emerald-500/20 border-emerald-400 text-emerald-300'
+          : 'focus-btn py-2 px-2 rounded-lg border font-semibold transition bg-slate-900 border-slate-700 text-slate-300';
+      });
+    }
+
+    function loadPreset(type) {
+      if (type === 'hillside') {
+        setCoords(27.6285, 85.3168, 'Lalitpur Steep Hillside (Demo Preset A)');
+        setFocus('landslide');
+      } else {
+        setCoords(27.6900, 85.2975, 'Kuleshwor Riverbank Street (Demo Preset B)');
+        setFocus('flood');
+      }
+      runAnalysis();
+    }
+
+    async function searchPlace(e) {
+      e.preventDefault();
+      const q = document.getElementById('searchInput').value.trim();
+      if (!q) return;
+      const box = document.getElementById('searchResults');
+      box.innerHTML = '<p class="text-xs text-slate-400 p-2">Searching Nepal...</p>';
+      box.classList.remove('hidden');
+
+      try {
+        const res = await fetch(
+          `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(q)}&count=6&language=en&countryCode=NP&format=json`
+        );
+        const data = await res.json();
+        if (!data.results || data.results.length === 0) {
+          box.innerHTML = '<p class="text-xs text-amber-300 p-2">No location found in Nepal. Try another name.</p>';
+          return;
+        }
+        box.innerHTML = '';
+        data.results.forEach(place => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'w-full text-left px-3 py-2 text-xs rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200';
+          btn.textContent = `${place.name}${place.admin1 ? ', ' + place.admin1 : ''} (${place.latitude.toFixed(3)}, ${place.longitude.toFixed(3)})`;
+          btn.onclick = () => {
+            setCoords(place.latitude, place.longitude, `${place.name}${place.admin1 ? ', ' + place.admin1 : ''}`);
+            box.classList.add('hidden');
+            runAnalysis();
+          };
+          box.appendChild(btn);
+        });
+      } catch (err) {
+        box.innerHTML = '<p class="text-xs text-rose-300 p-2">Search failed. Check your internet connection.</p>';
+      }
+    }
+
+    // Multiple photo upload (appends new photos instead of replacing old ones)
+    function handlePhotos(event) {
+      const files = Array.from(event.target.files || []);
+      if (files.length === 0) return;
+
+      files.forEach(file => {
+        const reader = new FileReader();
+        reader.onload = (e) => {
+          uploadedPhotos.push({
+            name: file.name,
+            dataUrl: e.target.result
+          });
+          renderPhotoPreviews();
+        };
+        reader.readAsDataURL(file);
+      });
+
+      event.target.value = '';
+    }
+
+    function removePhoto(index) {
+      uploadedPhotos.splice(index, 1);
+      renderPhotoPreviews();
+    }
+
+    function clearAllPhotos() {
+      uploadedPhotos = [];
+      renderPhotoPreviews();
+    }
+
+    function renderPhotoPreviews() {
+      const preview = document.getElementById('photoPreview');
+      const countLabel = document.getElementById('photoCountLabel');
+      const clearBtn = document.getElementById('clearPhotosBtn');
+
+      countLabel.textContent = `${uploadedPhotos.length} photo${uploadedPhotos.length === 1 ? '' : 's'} added`;
+      clearBtn.classList.toggle('hidden', uploadedPhotos.length === 0);
+
+      preview.innerHTML = '';
+      uploadedPhotos.forEach((photo, index) => {
+        const wrapper = document.createElement('div');
+        wrapper.className = 'relative group';
+
+        const img = document.createElement('img');
+        img.src = photo.dataUrl;
+        img.alt = photo.name;
+        img.title = photo.name;
+        img.className = 'w-full h-20 object-cover rounded-lg border border-slate-600';
+
+        const removeBtn = document.createElement('button');
+        removeBtn.type = 'button';
+        removeBtn.textContent = '×';
+        removeBtn.title = 'Remove photo';
+        removeBtn.className = 'absolute top-1 right-1 w-5 h-5 rounded-full bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold flex items-center justify-center shadow no-print';
+        removeBtn.onclick = () => removePhoto(index);
+
+        wrapper.appendChild(img);
+        wrapper.appendChild(removeBtn);
+        preview.appendChild(wrapper);
+      });
+    }
+
+    async function fetchElevation(lat, lng) {
+      try {
+        const res = await fetch(`https://api.open-elevation.com/api/v1/lookup?locations=${lat},${lng}`);
+        const data = await res.json();
+        if (data && data.results && data.results[0]) {
+          return Math.round(data.results[0].elevation);
+        }
+      } catch (_) {}
+      return null;
+    }
+
+    async function runAnalysis() {
+      const lat = parseFloat(document.getElementById('latInput').value);
+      const lng = parseFloat(document.getElementById('lngInput').value);
+      const status = document.getElementById('statusMsg');
+      const btn = document.getElementById('analyzeBtn');
+
+      btn.disabled = true;
+      status.classList.remove('hidden');
+      status.textContent = 'Fetching live weather forecast & elevation telemetry...';
+
+      try {
+        const weatherUrl =
+          `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lng}` +
+          `¤t=temperature_2m,relative_humidity_2m,precipitation,rain,wind_speed_10m` +
+          `¤t_weather=true` +
+          `&daily=temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max,wind_speed_10m_max` +
+          `&forecast_days=3&timezone=Asia%2FKathmandu`;
+
+        const [weatherRes, elevation] = await Promise.all([
+          fetch(weatherUrl),
+          fetchElevation(lat, lng)
+        ]);
+        if (!weatherRes.ok) {
+          throw new Error('Weather API HTTP ' + weatherRes.status);
+        }
+        const weather = await weatherRes.json();
+
+        const elevVal = elevation !== null ? elevation : Math.round(weather.elevation || 1350);
+        document.getElementById('elevInput').value = `${elevVal} m`;
+
+        const curr = weather.current || {};
+        const currFallback = weather.current_weather || {};
+        const daily = weather.daily || {};
+
+        const currTempVal =
+          curr.temperature_2m !== undefined ? curr.temperature_2m :
+          currFallback.temperature !== undefined ? currFallback.temperature : null;
+
+        // Index 1 = Tomorrow, fallback to index 0 if only 1 day returned
+        const idx = (daily.time && daily.time.length > 1) ? 1 : 0;
+        const tomDate = (daily.time && daily.time[idx]) || 'Tomorrow';
+        const tomMax = (daily.temperature_2m_max && daily.temperature_2m_max[idx] !== undefined) ? daily.temperature_2m_max[idx] : null;
+        const tomMin = (daily.temperature_2m_min && daily.temperature_2m_min[idx] !== undefined) ? daily.temperature_2m_min[idx] : null;
+        const tomRain = Number((daily.precipitation_sum && daily.precipitation_sum[idx]) || 0);
+        const tomProb = Number((daily.precipitation_probability_max && daily.precipitation_probability_max[idx]) || 0);
+        const tomWind = Number((daily.wind_speed_10m_max && daily.wind_speed_10m_max[idx]) || 0);
+
+        document.getElementById('forecastDate').textContent = `Tomorrow: ${tomDate} (Open-Meteo)`;
+        document.getElementById('currTemp').textContent = currTempVal !== null ? `${currTempVal} °C` : '— °C';
+        document.getElementById('tomTemp').textContent = (tomMax !== null && tomMin !== null) ? `${tomMax}° / ${tomMin}°C` : '—° / —°C';
+        document.getElementById('tomRain').textContent = `${tomRain.toFixed(1)} mm`;
+        document.getElementById('tomWind').textContent = `${tomProb}% · ${tomWind} km/h`;
+
+        let floodScore = Math.min(100, Math.round(tomRain * 2.2 + tomProb * 0.35 + (elevVal < 1310 ? 22 : elevVal < 1400 ? 12 : 4)));
+        let landslideScore = Math.min(100, Math.round(tomRain * 2.0 + tomProb * 0.25 + (elevVal >= 1450 ? 28 : elevVal >= 1320 ? 14 : 4)));
+        let mediaScore = uploadedPhotos.length > 0 ? Math.min(100, 40 + uploadedPhotos.length * 15) : 15;
+
+        let overall = 0;
+        if (currentFocus === 'flood') {
+          overall = Math.round(floodScore * 0.75 + landslideScore * 0.1 + mediaScore * 0.15);
+        } else if (currentFocus === 'landslide') {
+          overall = Math.round(landslideScore * 0.75 + floodScore * 0.1 + mediaScore * 0.15);
+        } else {
+          overall = Math.round(floodScore * 0.42 + landslideScore * 0.43 + mediaScore * 0.15);
+        }
+
+        const circle = document.getElementById('gaugeCircle');
+        const offset = 314 - (314 * overall) / 100;
+        circle.style.strokeDashoffset = offset;
+        let color = '#10b981', level = 'Low Risk';
+        if (overall >= 70) { color = '#f43f5e'; level = 'High Risk'; }
+        else if (overall >= 40) { color = '#f59e0b'; level = 'Moderate Risk'; }
+        circle.style.stroke = color;
+
+        document.getElementById('riskScoreText').textContent = overall;
+        const badge = document.getElementById('riskBadge');
+        badge.textContent = level;
+        badge.style.color = color;
+
+        document.getElementById('floodScoreText').textContent = `${floodScore} / 100`;
+        document.getElementById('floodBar').style.width = `${floodScore}%`;
+        document.getElementById('landslideScoreText').textContent = `${landslideScore} / 100`;
+        document.getElementById('landslideBar').style.width = `${landslideScore}%`;
+        document.getElementById('mediaScoreText').textContent = uploadedPhotos.length > 0 ? `${uploadedPhotos.length} photo(s) attached` : 'No photo uploaded';
+        document.getElementById('mediaBar').style.width = `${mediaScore}%`;
+
+        const findings = [
+          `Elevation at (${lat.toFixed(4)}, ${lng.toFixed(4)}) is approximately ${elevVal} m above sea level.`,
+          `Tomorrow's forecast rainfall is ${tomRain.toFixed(1)} mm (${tomProb}% chance of rain).`,
+          elevVal < 1310
+            ? 'Lower-elevation terrain may experience waterlogging if drains are blocked during heavy rain.'
+            : 'Higher-elevation / hillside terrain should be monitored for slope runoff and soil saturation.',
+          uploadedPhotos.length > 0
+            ? `${uploadedPhotos.length} ground-level photo(s) attached (${uploadedPhotos.map(p => p.name).join(', ')}). Connect a vision API later for automated crack/drain detection.`
+            : 'No ground photos uploaded yet—upload photos of retaining walls, slopes, or drains to document site conditions.'
+        ];
+        document.getElementById('findingsList').innerHTML = findings
+          .map(f => `<li class="flex gap-2"><span class="text-emerald-400">•</span><span>${f}</span></li>`)
+          .join('');
+
+        const mitigations = [];
+        if (floodScore >= 40) {
+          mitigations.push('Clear street drains, gutters, and culverts around your house before heavy rainfall arrives.');
+          mitigations.push('Elevate electrical appliances, documents, and stored grain above ground level if in a low-lying area.');
+        } else {
+          mitigations.push('Keep outdoor drainage paths free of debris as routine monsoon preparedness.');
+        }
+        if (landslideScore >= 40) {
+          mitigations.push('Inspect nearby retaining walls and slopes for fresh cracks, leaning trees, or muddy seepage.');
+          mitigations.push('Avoid staying near steep cut-slopes during intense overnight rainfall.');
+        } else {
+          mitigations.push('Monitor official DHM weather advisories and local ward notices for sudden storm updates.');
+        }
+        mitigations.push('Keep an emergency kit ready (drinking water, torch, power bank, medicines, and important documents).');
+
+        document.getElementById('mitigationList').innerHTML = mitigations
+          .map(m => `<li class="flex gap-2"><span class="text-emerald-400">✔</span><span>${m}</span></li>`)
+          .join('');
+
+        lastReport = {
+          project: 'SajagGuard AI',
+          coordinates: { lat, lng, elevation_m: elevVal },
+          hazard_focus: currentFocus,
+          tomorrow_date: tomDate,
+          forecast: { current_temp_c: currTempVal, temp_max_c: tomMax, temp_min_c: tomMin, rain_mm: tomRain, rain_prob_pct: tomProb, wind_kmh: tomWind },
+          scores: { overall, flood: floodScore, landslide: landslideScore },
+          risk_level: level,
+          photos_attached: uploadedPhotos.length,
+          photo_names: uploadedPhotos.map(p => p.name),
+          findings,
+          mitigations
+        };
+
+        status.textContent = 'Analysis complete using live Open-Meteo & Open-Elevation data.';
+      } catch (err) {
+        status.textContent = 'Could not reach live weather API (' + err.message + '). Check your internet connection and try again.';
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    function downloadReport(type) {
+      if (!lastReport) {
+        alert('Please run an analysis first!');
+        return;
+      }
+      const blob = new Blob([JSON.stringify(lastReport, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `SajagGuard-AI-Report-${lastReport.tomorrow_date || 'assessment'}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+    }
+  </script>
+</body>
+</html>
