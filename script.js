@@ -1,6 +1,17 @@
 let currentFocus = 'combined';
+let currentLabel = 'Kathmandu Valley';
 let uploadedPhotos = [];
 let lastReport = null;
+let backendAvailable = false;
+
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
 
 function setCoords(lat, lng, label) {
   const latNum = Number(lat).toFixed(4);
@@ -9,6 +20,7 @@ function setCoords(lat, lng, label) {
   document.getElementById('lngInput').value = lngNum;
 
   if (label) {
+    currentLabel = label;
     document.getElementById('locationLabel').textContent =
       `Selected: ${label} (${latNum}, ${lngNum})`;
   }
@@ -46,6 +58,37 @@ function loadPreset(type) {
   runAnalysis();
 }
 
+async function checkBackend() {
+  const pill = document.getElementById('backendStatusPill');
+  if (window.location.protocol === 'file:') {
+    backendAvailable = false;
+    updateBackendPill(false, 'Browser-Only Mode');
+    return;
+  }
+  try {
+    const res = await fetch('/api/health', { cache: 'no-store' });
+    if (!res.ok) throw new Error('Health check failed');
+    const data = await res.json();
+    if (data && data.status === 'ok') {
+      backendAvailable = true;
+      updateBackendPill(true, `Python API · ${data.assessments_count} saved`);
+      await loadHistory();
+      return;
+    }
+  } catch (_) {}
+  backendAvailable = false;
+  updateBackendPill(false, 'Browser-Only Mode');
+}
+
+function updateBackendPill(isOnline, text) {
+  const pill = document.getElementById('backendStatusPill');
+  if (!pill) return;
+  pill.textContent = text;
+  pill.className = isOnline
+    ? 'px-2.5 py-1 rounded-full text-[11px] font-semibold bg-emerald-500/15 border border-emerald-400/40 text-emerald-300'
+    : 'px-2.5 py-1 rounded-full text-[11px] font-semibold bg-amber-500/15 border border-amber-400/30 text-amber-300';
+}
+
 async function searchPlace(e) {
   e.preventDefault();
   const q = document.getElementById('searchInput').value.trim();
@@ -55,10 +98,15 @@ async function searchPlace(e) {
   box.classList.remove('hidden');
 
   try {
-    const res = await fetch(
-      `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(q)}&count=6&language=en&countryCode=NP&format=json`
-    );
+    const url = backendAvailable
+      ? `/api/search?q=${encodeURIComponent(q)}`
+      : `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(q)}&count=6&language=en&countryCode=NP&format=json`;
+    const res = await fetch(url);
     const data = await res.json();
+    if (!res.ok) {
+      box.innerHTML = `<p class="text-xs text-rose-300 p-2">${escapeHtml(data.error || 'Search failed.')}</p>`;
+      return;
+    }
     if (!data.results || data.results.length === 0) {
       box.innerHTML = '<p class="text-xs text-amber-300 p-2">No location found in Nepal. Try another name.</p>';
       return;
@@ -68,9 +116,10 @@ async function searchPlace(e) {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'w-full text-left px-3 py-2 text-xs rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200';
-      btn.textContent = `${place.name}${place.admin1 ? ', ' + place.admin1 : ''} (${place.latitude.toFixed(3)}, ${place.longitude.toFixed(3)})`;
+      const name = `${place.name}${place.admin1 ? ', ' + place.admin1 : ''}`;
+      btn.textContent = `${name} (${place.latitude.toFixed(3)}, ${place.longitude.toFixed(3)})`;
       btn.onclick = () => {
-        setCoords(place.latitude, place.longitude, `${place.name}${place.admin1 ? ', ' + place.admin1 : ''}`);
+        setCoords(place.latitude, place.longitude, name);
         box.classList.add('hidden');
         runAnalysis();
       };
@@ -98,7 +147,6 @@ function handlePhotos(event) {
     reader.readAsDataURL(file);
   });
 
-  // Reset input so selecting the same file again still triggers change
   event.target.value = '';
 }
 
@@ -144,7 +192,7 @@ function renderPhotoPreviews() {
   });
 }
 
-async function fetchElevation(lat, lng) {
+async function fetchElevationFallback(lat, lng) {
   try {
     const res = await fetch(`https://api.open-elevation.com/api/v1/lookup?locations=${lat},${lng}`);
     const data = await res.json();
@@ -155,50 +203,191 @@ async function fetchElevation(lat, lng) {
   return null;
 }
 
+function renderFiveDayForecast(days) {
+  const section = document.getElementById('fiveDaySection');
+  const grid = document.getElementById('fiveDayGrid');
+  if (!section || !grid) return;
+
+  if (!Array.isArray(days) || days.length === 0) {
+    section.classList.add('hidden');
+    return;
+  }
+
+  const maxRain = Math.max(10, ...days.map(d => Number(d.rain_mm || 0)));
+  grid.innerHTML = days.map((day, idx) => {
+    const rain = Number(day.rain_mm || 0);
+    const pct = Math.max(6, Math.round((rain / maxRain) * 100));
+    const dateLabel = idx === 0 ? 'Today' : idx === 1 ? 'Tomorrow' : String(day.date || '').slice(5);
+    const barColor = rain >= 20 ? 'bg-rose-400' : rain >= 8 ? 'bg-amber-400' : 'bg-cyan-400';
+    return `
+      <div class="bg-slate-900/70 rounded-xl p-2.5 border border-slate-800 flex flex-col items-center justify-between gap-2">
+        <span class="text-[10px] font-semibold text-slate-300">${escapeHtml(dateLabel)}</span>
+        <div class="w-full h-12 bg-slate-800/80 rounded-md flex items-end overflow-hidden">
+          <div class="w-full ${barColor} rounded-t-md transition-all duration-700" style="height: ${pct}%"></div>
+        </div>
+        <div class="leading-tight">
+          <p class="text-[11px] font-bold text-white">${rain.toFixed(1)} mm</p>
+          <p class="text-[10px] text-slate-400">${escapeHtml(day.rain_prob_pct ?? 0)}% rain</p>
+        </div>
+      </div>
+    `;
+  }).join('');
+  section.classList.remove('hidden');
+}
+
+function renderReport(report) {
+  lastReport = report;
+  const coords = report.coordinates || {};
+  const curr = report.current || {};
+  const forecast = report.forecast || {};
+  const scores = report.scores || {};
+
+  if (report.location_label) {
+    currentLabel = report.location_label;
+    document.getElementById('locationLabel').textContent =
+      `Selected: ${report.location_label} (${Number(coords.lat).toFixed(4)}, ${Number(coords.lng).toFixed(4)})`;
+  }
+
+  document.getElementById('elevInput').value =
+    coords.elevation_m !== undefined && coords.elevation_m !== null ? `${coords.elevation_m} m` : '—';
+  const slopeInput = document.getElementById('slopeInput');
+  if (slopeInput) {
+    if (coords.slope_deg !== undefined && coords.slope_deg !== null) {
+      const dir = coords.slope_aspect && coords.slope_aspect !== 'Flat' ? ` ${coords.slope_aspect}` : '';
+      slopeInput.value = `${Number(coords.slope_deg).toFixed(1)}°${dir}`;
+    } else {
+      slopeInput.value = 'N/A';
+    }
+  }
+
+  const tomDate = report.tomorrow_date || 'Tomorrow';
+  const tomMax = forecast.temp_max_c ?? '—';
+  const tomMin = forecast.temp_min_c ?? '—';
+  const tomRain = Number(forecast.rain_mm || 0);
+  const tomProb = Number(forecast.rain_prob_pct || 0);
+  const tomWind = Number(forecast.wind_kmh || 0);
+
+  document.getElementById('forecastDate').textContent = `Tomorrow: ${tomDate} (Open-Meteo)`;
+  document.getElementById('currTemp').textContent = curr.temp_c !== undefined && curr.temp_c !== null ? `${curr.temp_c} °C` : '—';
+  document.getElementById('tomTemp').textContent = `${tomMax}° / ${tomMin}°C`;
+  document.getElementById('tomRain').textContent = `${tomRain.toFixed(1)} mm`;
+  document.getElementById('tomWind').textContent = `${tomProb}% · ${tomWind} km/h`;
+
+  renderFiveDayForecast(report.five_day_forecast || []);
+
+  const overall = Number(scores.overall || 0);
+  const floodScore = Number(scores.flood || 0);
+  const landslideScore = Number(scores.landslide || 0);
+  const mediaScore = Number(scores.media ?? (report.photos_attached > 0 ? Math.min(100, 40 + report.photos_attached * 15) : 15));
+
+  const circle = document.getElementById('gaugeCircle');
+  circle.style.strokeDashoffset = 314 - (314 * overall) / 100;
+  let color = '#10b981';
+  if (overall >= 70) color = '#f43f5e';
+  else if (overall >= 40) color = '#f59e0b';
+  circle.style.stroke = color;
+
+  document.getElementById('riskScoreText').textContent = overall;
+  const badge = document.getElementById('riskBadge');
+  badge.textContent = report.risk_level || 'Low Risk';
+  badge.style.color = color;
+
+  document.getElementById('floodScoreText').textContent = `${floodScore} / 100`;
+  document.getElementById('floodBar').style.width = `${floodScore}%`;
+  document.getElementById('landslideScoreText').textContent = `${landslideScore} / 100`;
+  document.getElementById('landslideBar').style.width = `${landslideScore}%`;
+  document.getElementById('mediaScoreText').textContent =
+    report.photos_attached > 0 ? `${report.photos_attached} photo(s) attached` : 'No photo uploaded';
+  document.getElementById('mediaBar').style.width = `${mediaScore}%`;
+
+  document.getElementById('findingsList').innerHTML = (report.findings || [])
+    .map(f => `<li class="flex gap-2"><span class="text-emerald-400">•</span><span>${escapeHtml(f)}</span></li>`)
+    .join('');
+
+  document.getElementById('mitigationList').innerHTML = (report.mitigations || [])
+    .map(m => `<li class="flex gap-2"><span class="text-emerald-400">✔</span><span>${escapeHtml(m)}</span></li>`)
+    .join('');
+}
+
 async function runAnalysis() {
   const lat = parseFloat(document.getElementById('latInput').value);
   const lng = parseFloat(document.getElementById('lngInput').value);
   const status = document.getElementById('statusMsg');
   const btn = document.getElementById('analyzeBtn');
 
+  if (isNaN(lat) || isNaN(lng)) {
+    status.classList.remove('hidden');
+    status.textContent = 'Please enter valid latitude and longitude values.';
+    return;
+  }
+
   btn.disabled = true;
   status.classList.remove('hidden');
-  status.textContent = 'Fetching live weather forecast & elevation telemetry...';
+  status.textContent = backendAvailable
+    ? 'Running Python backend analysis (weather + 5-point terrain slope + SQLite save)...'
+    : 'Fetching live weather forecast & elevation telemetry...';
 
   try {
+    if (backendAvailable) {
+      const res = await fetch('/api/analyze', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          lat,
+          lng,
+          label: currentLabel,
+          hazard_focus: currentFocus,
+          photos: uploadedPhotos
+        })
+      });
+      const report = await res.json();
+      if (!res.ok) {
+        status.textContent = report.error || 'Backend analysis failed.';
+        return;
+      }
+      renderReport(report);
+      status.textContent = `Saved as Assessment #${report.id} using Python backend, live Open-Meteo & 5-point terrain slope.`;
+      await loadHistory();
+      return;
+    }
+
+    // Fallback when running directly in the browser without app.py
     const weatherUrl =
       `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lng}` +
-      `¤t=temperature_2m,relative_humidity_2m,precipitation,rain,wind_speed_10m` +
+      `&current=temperature_2m,relative_humidity_2m,precipitation,rain,wind_speed_10m` +
       `&daily=temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max,wind_speed_10m_max` +
-      `&forecast_days=2&timezone=auto`;
+      `&forecast_days=5&timezone=auto`;
 
     const [weatherRes, elevation] = await Promise.all([
       fetch(weatherUrl),
-      fetchElevation(lat, lng)
+      fetchElevationFallback(lat, lng)
     ]);
     const weather = await weatherRes.json();
 
     const elevVal = elevation !== null ? elevation : Math.round(weather.elevation || 1350);
-    document.getElementById('elevInput').value = `${elevVal} m`;
-
     const curr = weather.current || {};
     const daily = weather.daily || {};
-    const tomDate = (daily.time && daily.time[1]) || 'Tomorrow';
-    const tomMax = (daily.temperature_2m_max && daily.temperature_2m_max[1]) ?? '—';
-    const tomMin = (daily.temperature_2m_min && daily.temperature_2m_min[1]) ?? '—';
-    const tomRain = Number((daily.precipitation_sum && daily.precipitation_sum[1]) || 0);
-    const tomProb = Number((daily.precipitation_probability_max && daily.precipitation_probability_max[1]) || 0);
-    const tomWind = Number((daily.wind_speed_10m_max && daily.wind_speed_10m_max[1]) || 0);
+    const times = daily.time || [];
+    const idx = times.length > 1 ? 1 : 0;
+    const tomDate = times[idx] || 'Tomorrow';
+    const tomMax = (daily.temperature_2m_max && daily.temperature_2m_max[idx]) ?? '—';
+    const tomMin = (daily.temperature_2m_min && daily.temperature_2m_min[idx]) ?? '—';
+    const tomRain = Number((daily.precipitation_sum && daily.precipitation_sum[idx]) || 0);
+    const tomProb = Number((daily.precipitation_probability_max && daily.precipitation_probability_max[idx]) || 0);
+    const tomWind = Number((daily.wind_speed_10m_max && daily.wind_speed_10m_max[idx]) || 0);
 
-    document.getElementById('forecastDate').textContent = `Tomorrow: ${tomDate} (Open-Meteo)`;
-    document.getElementById('currTemp').textContent = `${curr.temperature_2m ?? '—'} °C`;
-    document.getElementById('tomTemp').textContent = `${tomMax}° / ${tomMin}°C`;
-    document.getElementById('tomRain').textContent = `${tomRain.toFixed(1)} mm`;
-    document.getElementById('tomWind').textContent = `${tomProb}% · ${tomWind} km/h`;
+    const fiveDay = times.slice(0, 5).map((d, i) => ({
+      date: d,
+      temp_max_c: daily.temperature_2m_max ? daily.temperature_2m_max[i] : null,
+      temp_min_c: daily.temperature_2m_min ? daily.temperature_2m_min[i] : null,
+      rain_mm: Number((daily.precipitation_sum && daily.precipitation_sum[i]) || 0),
+      rain_prob_pct: Math.round(Number((daily.precipitation_probability_max && daily.precipitation_probability_max[i]) || 0)),
+      wind_kmh: Number((daily.wind_speed_10m_max && daily.wind_speed_10m_max[i]) || 0)
+    }));
 
-    let floodScore = Math.min(100, Math.round(tomRain * 2.2 + tomProb * 0.35 + (elevVal < 1310 ? 22 : elevVal < 1400 ? 12 : 4)));
-    let landslideScore = Math.min(100, Math.round(tomRain * 2.0 + tomProb * 0.25 + (elevVal >= 1450 ? 28 : elevVal >= 1320 ? 14 : 4)));
-    let mediaScore = uploadedPhotos.length > 0 ? Math.min(100, 40 + uploadedPhotos.length * 15) : 15;
+    const floodScore = Math.min(100, Math.round(tomRain * 2.2 + tomProb * 0.35 + (elevVal < 1310 ? 22 : elevVal < 1400 ? 12 : 4)));
+    const landslideScore = Math.min(100, Math.round(tomRain * 2.0 + tomProb * 0.25 + (elevVal >= 1450 ? 28 : elevVal >= 1320 ? 14 : 4)));
+    const mediaScore = uploadedPhotos.length > 0 ? Math.min(100, 40 + uploadedPhotos.length * 15) : 15;
 
     let overall = 0;
     if (currentFocus === 'flood') {
@@ -208,26 +397,7 @@ async function runAnalysis() {
     } else {
       overall = Math.round(floodScore * 0.42 + landslideScore * 0.43 + mediaScore * 0.15);
     }
-
-    const circle = document.getElementById('gaugeCircle');
-    const offset = 314 - (314 * overall) / 100;
-    circle.style.strokeDashoffset = offset;
-    let color = '#10b981', level = 'Low Risk';
-    if (overall >= 70) { color = '#f43f5e'; level = 'High Risk'; }
-    else if (overall >= 40) { color = '#f59e0b'; level = 'Moderate Risk'; }
-    circle.style.stroke = color;
-
-    document.getElementById('riskScoreText').textContent = overall;
-    const badge = document.getElementById('riskBadge');
-    badge.textContent = level;
-    badge.style.color = color;
-
-    document.getElementById('floodScoreText').textContent = `${floodScore} / 100`;
-    document.getElementById('floodBar').style.width = `${floodScore}%`;
-    document.getElementById('landslideScoreText').textContent = `${landslideScore} / 100`;
-    document.getElementById('landslideBar').style.width = `${landslideScore}%`;
-    document.getElementById('mediaScoreText').textContent = uploadedPhotos.length > 0 ? `${uploadedPhotos.length} photo(s) attached` : 'No photo uploaded';
-    document.getElementById('mediaBar').style.width = `${mediaScore}%`;
+    const level = overall >= 70 ? 'High Risk' : overall >= 40 ? 'Moderate Risk' : 'Low Risk';
 
     const findings = [
       `Elevation at (${lat.toFixed(4)}, ${lng.toFixed(4)}) is approximately ${elevVal} m above sea level.`,
@@ -236,12 +406,9 @@ async function runAnalysis() {
         ? 'Lower-elevation terrain may experience waterlogging if drains are blocked during heavy rain.'
         : 'Higher-elevation / hillside terrain should be monitored for slope runoff and soil saturation.',
       uploadedPhotos.length > 0
-        ? `${uploadedPhotos.length} ground-level photo(s) attached (${uploadedPhotos.map(p => p.name).join(', ')}). Connect a vision API later for automated crack/drain detection.`
+        ? `${uploadedPhotos.length} ground-level photo(s) attached (${uploadedPhotos.map(p => p.name).join(', ')}). Run the Python backend to save them persistently.`
         : 'No ground photos uploaded yet—upload photos of retaining walls, slopes, or drains to document site conditions.'
     ];
-    document.getElementById('findingsList').innerHTML = findings
-      .map(f => `<li class="flex gap-2"><span class="text-emerald-400">•</span><span>${f}</span></li>`)
-      .join('');
 
     const mitigations = [];
     if (floodScore >= 40) {
@@ -258,25 +425,25 @@ async function runAnalysis() {
     }
     mitigations.push('Keep an emergency kit ready (drinking water, torch, power bank, medicines, and important documents).');
 
-    document.getElementById('mitigationList').innerHTML = mitigations
-      .map(m => `<li class="flex gap-2"><span class="text-emerald-400">✔</span><span>${m}</span></li>`)
-      .join('');
-
-    lastReport = {
+    renderReport({
       project: 'SajagGuard AI',
-      coordinates: { lat, lng, elevation_m: elevVal },
+      backend: false,
+      location_label: currentLabel,
+      coordinates: { lat, lng, elevation_m: elevVal, slope_deg: null, slope_aspect: null },
       hazard_focus: currentFocus,
       tomorrow_date: tomDate,
+      current: { temp_c: curr.temperature_2m ?? null },
       forecast: { temp_max_c: tomMax, temp_min_c: tomMin, rain_mm: tomRain, rain_prob_pct: tomProb, wind_kmh: tomWind },
-      scores: { overall, flood: floodScore, landslide: landslideScore },
+      five_day_forecast: fiveDay,
+      scores: { overall, flood: floodScore, landslide: landslideScore, media: mediaScore },
       risk_level: level,
       photos_attached: uploadedPhotos.length,
       photo_names: uploadedPhotos.map(p => p.name),
       findings,
       mitigations
-    };
+    });
 
-    status.textContent = 'Analysis complete using live Open-Meteo & Open-Elevation data.';
+    status.textContent = 'Analysis complete (browser-only mode using live Open-Meteo & Open-Elevation data).';
   } catch (err) {
     status.textContent = 'Could not reach live weather API. Check your internet connection and try again.';
   } finally {
@@ -284,9 +451,91 @@ async function runAnalysis() {
   }
 }
 
-function downloadReport(type) {
+async function loadHistory() {
+  const container = document.getElementById('historyList');
+  if (!container) return;
+
+  if (!backendAvailable) {
+    container.innerHTML = '<p class="text-xs text-slate-500">Start <code class="text-emerald-300">python app.py</code> to enable SQLite assessment history.</p>';
+    return;
+  }
+
+  try {
+    const res = await fetch('/api/history?limit=10', { cache: 'no-store' });
+    const data = await res.json();
+    const items = data.items || [];
+    updateBackendPill(true, `Python API · ${items.length} recent`);
+
+    if (items.length === 0) {
+      container.innerHTML = '<p class="text-xs text-slate-500">No saved assessments yet. Click "Run Weather, Flood & Landslide Risk Analysis" to save your first report.</p>';
+      return;
+    }
+
+    container.innerHTML = items.map(item => {
+      const scoreColor = item.overall_score >= 70
+        ? 'text-rose-300 bg-rose-500/15 border-rose-500/30'
+        : item.overall_score >= 40
+          ? 'text-amber-300 bg-amber-500/15 border-amber-500/30'
+          : 'text-emerald-300 bg-emerald-500/15 border-emerald-500/30';
+      const slopeText = item.slope_deg !== null && item.slope_deg !== undefined ? ` · Slope ${Number(item.slope_deg).toFixed(1)}°` : '';
+      const photoText = item.photo_count > 0 ? ` · ${item.photo_count} photo(s)` : '';
+      const stamp = String(item.created_at || '').replace('T', ' ').replace('+00:00', ' UTC');
+      return `
+        <div class="flex flex-wrap items-center justify-between gap-3 bg-slate-900/70 border border-slate-800 rounded-xl px-4 py-3">
+          <div class="min-w-0">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="font-semibold text-white text-xs">${escapeHtml(item.location_label)}</span>
+              <span class="px-2 py-0.5 rounded-full border text-[10px] font-bold ${scoreColor}">${escapeHtml(item.overall_score)}/100 · ${escapeHtml(item.risk_level)}</span>
+            </div>
+            <p class="text-[11px] text-slate-400 mt-0.5">
+              #${escapeHtml(item.id)} · ${escapeHtml(stamp)} · Rain ${Number(item.rain_mm || 0).toFixed(1)} mm · Elev ${escapeHtml(item.elevation_m ?? '—')} m${escapeHtml(slopeText)}${escapeHtml(photoText)}
+            </p>
+          </div>
+          <div class="flex items-center gap-2 no-print">
+            <button type="button" onclick="openSavedReport(${Number(item.id)})" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-[11px] font-semibold text-slate-200">View</button>
+            <a href="/api/report/${Number(item.id)}?download=1" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-[11px] font-semibold text-emerald-300">JSON</a>
+            <button type="button" onclick="deleteHistoryItem(${Number(item.id)})" class="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-[11px] font-semibold text-rose-300">Delete</button>
+          </div>
+        </div>
+      `;
+    }).join('');
+  } catch (_) {
+    container.innerHTML = '<p class="text-xs text-rose-300">Could not load assessment history from backend.</p>';
+  }
+}
+
+async function openSavedReport(id) {
+  try {
+    const res = await fetch(`/api/report/${id}`, { cache: 'no-store' });
+    if (!res.ok) return;
+    const report = await res.json();
+    const coords = report.coordinates || {};
+    setCoords(coords.lat, coords.lng, report.location_label || `Saved Report #${id}`);
+    setFocus(report.hazard_focus || 'combined');
+    renderReport(report);
+    document.getElementById('statusMsg').classList.remove('hidden');
+    document.getElementById('statusMsg').textContent = `Loaded saved Assessment #${id} from SQLite database.`;
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  } catch (_) {}
+}
+
+async function deleteHistoryItem(id) {
+  if (!backendAvailable) return;
+  try {
+    const res = await fetch(`/api/history/${id}`, { method: 'DELETE' });
+    if (res.ok) {
+      await loadHistory();
+    }
+  } catch (_) {}
+}
+
+function downloadReport() {
   if (!lastReport) {
     alert('Please run an analysis first!');
+    return;
+  }
+  if (backendAvailable && lastReport.id) {
+    window.location.href = `/api/report/${lastReport.id}?download=1`;
     return;
   }
   const blob = new Blob([JSON.stringify(lastReport, null, 2)], { type: 'application/json' });
@@ -297,3 +546,7 @@ function downloadReport(type) {
   a.click();
   URL.revokeObjectURL(url);
 }
+
+document.addEventListener('DOMContentLoaded', () => {
+  checkBackend();
+});
