@@ -57,6 +57,15 @@ SajagGuard AI brings hyper-local site context, live weather telemetry, and offic
 
 ---
 
+## 📸 Screenshots
+
+### Live Python Backend Dashboard (Preset A: Lalitpur Hillside)
+Showing live **Python API** status, GPS **`Use My Location`** button, interactive map, computed **5-point terrain slope (`2.8° NW`)**, **0–100 risk gauge**, current & tomorrow's live weather, and the **5-day rainfall outlook**:
+
+![SajagGuard AI Live Dashboard](assets/dashboard-live.jpg)
+
+---
+
 ## 🏗️ How It Works (Architecture)
 
 ```mermaid
@@ -153,6 +162,7 @@ climate-plus/
 ├── script.js           # Frontend logic, auto-geolocation, API client + browser-only fallback
 ├── styles.css          # Custom glassmorphism, gauge transition, and print/PDF styles
 ├── tailwind-config.js  # Tailwind configuration
+├── assets/             # App screenshots displayed in README
 ├── .gitignore          # Excludes local data/ (SQLite DB & uploads) and __pycache__/
 └── README.md           # Project documentation (this file)
 ```
