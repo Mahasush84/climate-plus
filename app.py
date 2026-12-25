@@ -23,6 +23,7 @@ import os
 import re
 import sqlite3
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -60,6 +61,12 @@ MAX_REQUEST_BYTES = 25 * 1024 * 1024  # 25 MB (supports multiple photos)
 MAX_PHOTOS = 10
 MAX_PHOTO_BYTES = 5 * 1024 * 1024  # 5 MB per photo
 HTTP_TIMEOUT_SEC = 10
+OLLAMA_BASE_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
+OLLAMA_PREFERRED_MODEL = os.environ.get("OLLAMA_MODEL", "sajagguard-qwen")
+OLLAMA_FALLBACK_MODEL = "qwen2.5:1.5b"
+OLLAMA_TIMEOUT_SEC = 90
+MAX_CHAT_HISTORY_TURNS = 8
+MAX_CHAT_MESSAGE_LEN = 1200
 USER_AGENT = "SajagGuard-AI/1.0 (+https://github.com/Mahasush84/climate-plus)"
 
 
@@ -113,6 +120,347 @@ def fetch_json(url: str, timeout: int = HTTP_TIMEOUT_SEC) -> dict[str, Any]:
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8"))
+
+
+def post_json(url: str, payload: dict[str, Any], timeout: int = OLLAMA_TIMEOUT_SEC) -> dict[str, Any]:
+    body = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=body,
+        headers={
+            "Content-Type": "application/json",
+            "User-Agent": USER_AGENT,
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def _match_ollama_model(models: list[str], target: str) -> str | None:
+    target_lower = target.lower()
+    for name in models:
+        if name.lower() == target_lower or name.lower() == f"{target_lower}:latest":
+            return name
+    for name in models:
+        if name.lower().startswith(f"{target_lower}:"):
+            return name
+    return None
+
+
+def get_ollama_status() -> dict[str, Any]:
+    try:
+        data = fetch_json(f"{OLLAMA_BASE_URL}/api/tags", timeout=3)
+        models = [str(m.get("name")) for m in (data.get("models") or []) if m.get("name")]
+        selected = (
+            _match_ollama_model(models, OLLAMA_PREFERRED_MODEL)
+            or _match_ollama_model(models, OLLAMA_FALLBACK_MODEL)
+        )
+        return {
+            "online": True,
+            "ready": selected is not None,
+            "model": selected,
+            "preferred_model": OLLAMA_PREFERRED_MODEL,
+            "is_specialized": bool(selected and selected.split(":")[0].lower() == OLLAMA_PREFERRED_MODEL.lower()),
+            "available_models": models,
+        }
+    except Exception:
+        return {
+            "online": False,
+            "ready": False,
+            "model": None,
+            "preferred_model": OLLAMA_PREFERRED_MODEL,
+            "is_specialized": False,
+            "available_models": [],
+        }
+
+
+def risk_label_for_score(score: Any) -> str:
+    try:
+        val = int(round(float(score)))
+    except (TypeError, ValueError):
+        return "Unknown"
+    if val >= 70:
+        return "High Risk"
+    if val >= 40:
+        return "Moderate Risk"
+    return "Low Risk"
+
+
+def slope_category(slope: Any) -> str:
+    try:
+        val = float(slope)
+    except (TypeError, ValueError):
+        return "unknown slope"
+    if val >= 25.0:
+        return "steep slope"
+    if val >= 15.0:
+        return "moderate-steep slope"
+    if val >= 8.0:
+        return "moderate slope"
+    if val < 3.0:
+        return "flat/gentle slope"
+    return "gentle slope"
+
+
+def format_assessment_context(report: dict[str, Any] | None) -> str:
+    if not isinstance(report, dict) or not report:
+        return "Assessment Context: No site analysis has been run yet. Ask the user to select a location and run analysis for exact scores."
+
+    coords = report.get("coordinates") or {}
+    curr = report.get("current") or {}
+    forecast = report.get("forecast") or {}
+    scores = report.get("scores") or {}
+    label = str(report.get("location_label") or "Selected Location")
+    lat = coords.get("lat")
+    lng = coords.get("lng")
+    elev = coords.get("elevation_m")
+    slope = coords.get("slope_deg")
+    aspect = coords.get("slope_aspect")
+    if slope is not None:
+        dir_part = f" facing {aspect}" if aspect and aspect != "Flat" else ""
+        slope_str = f"{slope} deg{dir_part} ({slope_category(slope)})"
+    else:
+        slope_str = "unavailable"
+
+    tom_date = report.get("tomorrow_date") or "Tomorrow"
+    rain_mm = forecast.get("rain_mm", 0)
+    rain_prob = forecast.get("rain_prob_pct", 0)
+    t_max = forecast.get("temp_max_c", "N/A")
+    t_min = forecast.get("temp_min_c", "N/A")
+    wind = forecast.get("wind_kmh", "N/A")
+    three_day = forecast.get("three_day_rain_mm")
+    if three_day is None and isinstance(report.get("five_day_forecast"), list):
+        three_day = round(sum(float(d.get("rain_mm") or 0) for d in report["five_day_forecast"][:3]), 1)
+    three_day_str = f"{three_day} mm" if three_day is not None else "N/A"
+
+    photos_attached = int(report.get("photos_attached") or 0)
+    focus = str(report.get("hazard_focus") or "combined")
+    curr_temp = curr.get("temp_c")
+    curr_temp_str = f"{curr_temp} C" if curr_temp is not None else "N/A"
+
+    overall_val = scores.get("overall", "N/A")
+    flood_val = scores.get("flood", "N/A")
+    landslide_val = scores.get("landslide", "N/A")
+    media_val = scores.get("media", "N/A")
+    overall_lbl = report.get("risk_level") or risk_label_for_score(overall_val)
+    flood_lbl = risk_label_for_score(flood_val)
+    landslide_lbl = risk_label_for_score(landslide_val)
+
+    five_day_summary = ""
+    days = report.get("five_day_forecast") or []
+    if isinstance(days, list) and days:
+        parts = [
+            f"{d.get('date')}: {d.get('rain_mm', 0)} mm ({d.get('rain_prob_pct', 0)}%)"
+            for d in days[:5]
+        ]
+        five_day_summary = "\n5-Day Rainfall: " + " | ".join(parts)
+
+    mitigations = report.get("mitigations") or []
+    checklist_summary = ""
+    if isinstance(mitigations, list) and mitigations:
+        checklist_summary = "\nWebsite Safety Checklist: " + " | ".join(str(m) for m in mitigations[:4])
+
+    return (
+        f"Assessment Context:\n"
+        f"Location: {label} ({lat}, {lng})\n"
+        f"Elevation: {elev} m | Measured Slope: {slope_str}\n"
+        f"Hazard Focus: {focus}\n"
+        f"Current Temp: {curr_temp_str}\n"
+        f"Tomorrow ({tom_date}): Rain {rain_mm} mm ({rain_prob}% chance), Temp {t_max}/{t_min} C, Wind {wind} km/h, 3-day rain {three_day_str}"
+        f"{five_day_summary}\n"
+        f"Scores: Overall {overall_val}/100 ({overall_lbl}) | "
+        f"Flood {flood_val}/100 ({flood_lbl}) | Landslide {landslide_val}/100 ({landslide_lbl}) | "
+        f"Media {media_val}/100 ({photos_attached} photos attached)"
+        f"{checklist_summary}"
+    )
+
+
+NEPAL_PLACE_STOPWORDS = {
+    "a", "an", "the", "my", "me", "our", "your", "this", "that", "these", "those",
+    "here", "there", "home", "house", "street", "area", "place", "location", "site",
+    "city", "town", "village", "district", "region", "valley", "hill", "hills", "hillside",
+    "river", "riverbank", "slope", "elevation", "terrain", "ground", "wall", "drain", "drains",
+    "flood", "floods", "flooding", "landslide", "landslides", "waterlogging", "disaster",
+    "weather", "forecast", "rain", "rainfall", "monsoon", "storm", "wind", "temp", "temperature",
+    "risk", "score", "scores", "level", "levels", "condition", "conditions", "status", "report",
+    "prediction", "data", "analysis", "assessment", "safety", "safe", "danger", "dangerous",
+    "high", "moderate", "low", "combined", "overall", "media", "photo", "photos", "image",
+    "images", "picture", "pictures", "crack", "cracks", "seepage", "evidence",
+    "suggestion", "suggestions", "advice", "tip", "tips", "step", "steps", "plan", "action",
+    "actions", "checklist", "recommend", "recommended", "recommendation", "recommendations",
+    "today", "tomorrow", "tonight", "yesterday", "week", "days", "day", "night", "now", "currently",
+    "right", "next", "upcoming", "future", "please", "tell", "give", "show", "check", "explain",
+    "about", "what", "how", "why", "when", "where", "which", "who", "is", "are", "was", "were",
+    "be", "been", "being", "can", "could", "should", "would", "will", "shall", "do", "does",
+    "did", "have", "has", "had", "it", "its", "of", "in", "on", "at", "for", "to", "from", "with",
+    "near", "around", "by", "and", "or", "but", "if", "so", "not", "no", "yes", "any", "some",
+    "much", "many", "very", "more", "most", "less", "least", "affect", "affected", "impact",
+    "upstream", "downstream", "icimod", "dhm", "nepal", "qwen", "ai", "sajagguard", "pack",
+    "emergency", "kit", "prepare", "preparedness", "keep", "ready", "items", "uploaded", "inspect",
+    "visible", "see", "look", "looks", "make", "need", "know", "want", "like", "good", "bad",
+    "better", "worse", "level", "levels", "this", "that", "there", "me", "you", "us", "they",
+    "english", "nepali", "summary", "briefing",
+}
+
+KNOWN_NEPAL_PLACES = [
+    "kathmandu", "lalitpur", "patan", "bhaktapur", "pokhara", "birgunj", "biratnagar",
+    "bharatpur", "chitwan", "butwal", "bhairahawa", "dharan", "itahari", "hetauda",
+    "janakpur", "nepalgunj", "dhangadhi", "ghorahi", "tulsipur", "banepa", "dhulikhel",
+    "kuleshwor", "chandragiri", "nagarkot", "sindhupalchok", "mustang", "jomsom", "manang",
+    "ilam", "lukla", "namche", "palpa", "tansen", "gorkha", "kavre", "dolakha", "rasuwa",
+    "syangja", "lamjung", "tanahun", "baglung", "jumla", "surkhet", "jhapa", "damak",
+    "birtamode", "kirtipur", "tokha", "budhanilkantha", "godawari", "suryabinayak",
+    "madhyapur", "thimi", "lumbini", "nuwakot", "dhading", "makwanpur", "sunsari",
+    "morang", "rupandehi", "kaski", "dang", "banke", "bardiya", "kailali", "kanchanpur",
+    "solukhumbu", "sankhuwasabha", "taplejung", "panchthar", "terhathum", "bhojpur",
+    "khotang", "okhaldhunga", "udayapur", "saptari", "siraha", "dhanusha", "mahottari",
+    "sarlahi", "rautahat", "bara", "parsa", "nawalparasi", "kapilvastu", "arghakhanchi",
+    "gulmi", "pyuthan", "rolpa", "rukum", "salyan", "dailekh", "jajarkot", "kalikot",
+    "mugu", "humla", "dolpa", "bajura", "bajhang", "achham", "doti", "dadeldhura",
+    "baitadi", "darchula", "myagdi", "parbat", "ramechhap", "sindhuli", "palung",
+    "kodari", "melamchi", "chautara", "boudha", "swayambhu", "thamel", "kalanki", "balaju",
+]
+
+
+def extract_place_candidates(question: str) -> list[str]:
+    text = question.strip()
+    lower = text.lower()
+    candidates: list[str] = []
+
+    # 1) Direct match against known Nepal cities/districts/areas (fast, high precision)
+    for place in KNOWN_NEPAL_PLACES:
+        if re.search(rf"\b{re.escape(place)}\b", lower):
+            if place not in candidates:
+                candidates.append(place)
+
+    # 2) Prepositional phrase fallback: "in/of/for/at/about/near/around <Place>"
+    for match in re.finditer(r"\b(?:in|of|for|at|about|near|around)\s+([a-zA-Z][a-zA-Z\s]{1,30})", text):
+        raw = match.group(1).strip()
+        words = []
+        for w in raw.split():
+            wl = w.lower().strip(".,?!;:'\"")
+            if not wl or wl in NEPAL_PLACE_STOPWORDS:
+                break
+            words.append(wl)
+            if len(words) >= 2:
+                break
+        if words:
+            cand = " ".join(words)
+            if len(cand) >= 3 and cand not in candidates:
+                candidates.append(cand)
+
+    return candidates[:3]
+
+
+def geocode_nepal_place(place_query: str) -> dict[str, Any] | None:
+    params = urllib.parse.urlencode(
+        {
+            "name": place_query,
+            "count": "5",
+            "language": "en",
+            "countryCode": "NP",
+            "format": "json",
+        }
+    )
+    url = f"https://geocoding-api.open-meteo.com/v1/search?{params}"
+    try:
+        data = fetch_json(url, timeout=6)
+        results = data.get("results") or []
+    except Exception:
+        return None
+
+    q_norm = place_query.strip().lower()
+    # Prefer exact name match, then prefix match to avoid spurious hamlet hits
+    for item in results:
+        name_norm = str(item.get("name") or "").strip().lower()
+        if name_norm == q_norm:
+            return item
+    for item in results:
+        name_norm = str(item.get("name") or "").strip().lower()
+        if name_norm.startswith(q_norm) or q_norm in name_norm:
+            return item
+    return None
+
+
+def resolve_place_from_question(
+    user_msg: str,
+    current_report: dict[str, Any] | None,
+) -> tuple[dict[str, Any] | None, bool]:
+    candidates = extract_place_candidates(user_msg)
+    if not candidates:
+        return current_report, False
+
+    current_label = str((current_report or {}).get("location_label") or "").lower()
+    for cand in candidates:
+        if cand in current_label:
+            return current_report, False
+
+    hazard_focus = "combined"
+    msg_lower = user_msg.lower()
+    has_flood = "flood" in msg_lower or "waterlog" in msg_lower
+    has_landslide = "landslide" in msg_lower or "slope" in msg_lower
+    if has_flood and not has_landslide:
+        hazard_focus = "flood"
+    elif has_landslide and not has_flood:
+        hazard_focus = "landslide"
+
+    for cand in candidates:
+        place = geocode_nepal_place(cand)
+        if not place:
+            continue
+        lat = float(place["latitude"])
+        lng = float(place["longitude"])
+        admin1 = str(place.get("admin1") or "").strip()
+        label = f"{place['name']}, {admin1}" if admin1 else str(place["name"])
+        try:
+            weather = fetch_weather(lat, lng)
+            terrain = fetch_elevation_and_slope(lat, lng)
+            report = compute_assessment(lat, lng, label, hazard_focus, weather, terrain, [])
+            return report, True
+        except Exception:
+            continue
+
+    return current_report, False
+
+
+def load_report_from_body(body: dict[str, Any]) -> dict[str, Any] | None:
+    report_id = body.get("report_id")
+    if report_id is not None:
+        try:
+            rid = int(report_id)
+        except (TypeError, ValueError):
+            rid = None
+        if rid is not None:
+            with db_connect() as conn:
+                row = conn.execute(
+                    "SELECT report_json FROM assessments WHERE id = ?",
+                    (rid,),
+                ).fetchone()
+            if row:
+                return json.loads(row["report_json"])
+    inline_report = body.get("report")
+    return inline_report if isinstance(inline_report, dict) else None
+
+
+def call_ollama_chat(model: str, messages: list[dict[str, str]]) -> dict[str, Any]:
+    start = time.monotonic()
+    payload = {
+        "model": model,
+        "messages": messages,
+        "stream": False,
+    }
+    resp = post_json(f"{OLLAMA_BASE_URL}/api/chat", payload, timeout=OLLAMA_TIMEOUT_SEC)
+    elapsed_ms = round((time.monotonic() - start) * 1000)
+    content = str(((resp.get("message") or {}).get("content")) or "").strip()
+    if not content:
+        raise RuntimeError("Ollama returned an empty response.")
+    return {
+        "reply": content,
+        "model": model,
+        "latency_ms": elapsed_ms,
+        "eval_count": resp.get("eval_count"),
+    }
 
 
 def compass_aspect(dz_dx: float, dz_dy: float) -> str:
@@ -571,6 +919,7 @@ class SajagGuardHandler(BaseHTTPRequestHandler):
         if path == "/api/health":
             with db_connect() as conn:
                 count = conn.execute("SELECT COUNT(*) FROM assessments").fetchone()[0]
+            ai_status = get_ollama_status()
             self.send_json(
                 {
                     "status": "ok",
@@ -578,8 +927,13 @@ class SajagGuardHandler(BaseHTTPRequestHandler):
                     "python_version": sys.version.split()[0],
                     "assessments_count": count,
                     "database": str(DB_PATH.name),
+                    "ai": ai_status,
                 }
             )
+            return
+
+        if path == "/api/ai/status":
+            self.send_json(get_ollama_status())
             return
 
         if path == "/api/search":
@@ -728,9 +1082,198 @@ class SajagGuardHandler(BaseHTTPRequestHandler):
 
         self.serve_static(path)
 
+    @staticmethod
+    def build_nepali_summary(report: dict[str, Any]) -> str:
+        """Deterministic Nepali (Devanagari) summary because 1.5B Qwen degrades on Nepali generation."""
+        coords = report.get("coordinates") or {}
+        forecast = report.get("forecast") or {}
+        scores = report.get("scores") or {}
+
+        def ne_level(score: Any) -> str:
+            lbl = risk_label_for_score(score)
+            if lbl == "High Risk":
+                return "उच्च जोखिम"
+            if lbl == "Moderate Risk":
+                return "मध्यम जोखिम"
+            return "न्यून जोखिम"
+
+        label = str(report.get("location_label") or "चुनिएको स्थान")
+        lat = coords.get("lat", "—")
+        lng = coords.get("lng", "—")
+        elev = coords.get("elevation_m", "—")
+        slope = coords.get("slope_deg")
+        aspect = coords.get("slope_aspect")
+        if slope is not None:
+            slope_str = f"{slope}°" + (f" ({aspect})" if aspect and aspect != "Flat" else "")
+        else:
+            slope_str = "उपलब्ध छैन"
+
+        tom_date = report.get("tomorrow_date") or "भोलि"
+        rain_mm = forecast.get("rain_mm", 0)
+        rain_prob = forecast.get("rain_prob_pct", 0)
+        three_day = forecast.get("three_day_rain_mm", 0)
+        if three_day is None and isinstance(report.get("five_day_forecast"), list):
+            three_day = round(sum(float(d.get("rain_mm") or 0) for d in report["five_day_forecast"][:3]), 1)
+
+        overall_s = scores.get("overall", 0)
+        flood_s = scores.get("flood", 0)
+        landslide_s = scores.get("landslide", 0)
+        photos = int(report.get("photos_attached") or 0)
+
+        tips = []
+        if flood_s >= 40:
+            tips.append("घर वरपरका नाली, ढल र कलभर्ट तुरुन्त सफा गर्नुहोस् र बिजुलीका सामान तथा कागजात अग्लो ठाउँमा राख्नुहोस्।")
+        else:
+            tips.append("सामान्य तयारीका रूपमा घर वरपरका नाली र पानी बग्ने बाटो सफा राख्नुहोस्।")
+        if landslide_s >= 40:
+            tips.append("नजिकका पर्खाल र भिरालो भागमा नयाँ चिरा, ढल्केका रुख वा हिलो पानी रसाएको छ कि जाँच गर्नुहोस्।")
+        else:
+            tips.append("भारी वर्षाको समयमा नजिकका पर्खाल र सानो भिरालो भागको निरीक्षण गर्नुहोस्।")
+        tips.append("आधिकारिक **DHM** मौसम सूचना र **ICIMOD** को ५४ घण्टे बाढी पूर्वानुमान नियमित हेर्नुहोस् र आपतकालीन सामान तयार राख्नुहोस्।")
+
+        photo_note = (
+            f"\n- **फोटो जानकारी:** **{photos}** फोटो सुरक्षित गरिएको छ (टेक्स्ट-ओन्ली मोडेलले फोटो भित्रका चिरा आफैँ जाँच गर्न सक्दैन)।"
+            if photos > 0
+            else ""
+        )
+        tips_md = "\n".join(f"- {t}" for t in tips)
+
+        return (
+            f"**{label} ({lat}, {lng}) — नेपाली जोखिम सारांश:**\n"
+            f"- **समग्र जोखिम:** **{overall_s}/100 ({ne_level(overall_s)})**\n"
+            f"- **बाढी जोखिम:** **{flood_s}/100 ({ne_level(flood_s)})** | **पहिरो जोखिम:** **{landslide_s}/100 ({ne_level(landslide_s)})**\n"
+            f"- **मौसम ({tom_date}):** भोलि **{rain_mm} mm** वर्षा (**{rain_prob}% सम्भावना**), आगामी ३ दिनमा **{three_day} mm** वर्षा अनुमान।\n"
+            f"- **भूगोल:** उचाइ **{elev} m**, भिरालोपन **{slope_str}**।{photo_note}\n\n"
+            f"**गर्नुपर्ने ३ मुख्य तयारी:**\n"
+            f"{tips_md}\n\n"
+            f"*नोट: यो सटीक तथ्याङ्कमा आधारित प्रारम्भिक सचेतना सारांश हो; आधिकारिक चेतावनीका लागि सधैँ DHM र स्थानीय निकायलाई पालना गर्नुहोस्।*"
+        )
+
+    def handle_ai_advise(self, body: dict[str, Any]) -> None:
+        report = load_report_from_body(body)
+        if not report:
+            self.send_error_json("Please run a site risk analysis first so the AI can ground its briefing.", status=400)
+            return
+
+        language = str(body.get("language") or "en").lower()
+        if language == "ne":
+            self.send_json(
+                {
+                    "reply": self.build_nepali_summary(report),
+                    "model": "verified-ne-template",
+                    "latency_ms": 1,
+                    "specialized": True,
+                }
+            )
+            return
+
+        ai_status = get_ollama_status()
+        if not ai_status["ready"] or not ai_status["model"]:
+            self.send_error_json(
+                "Local Qwen model is not reachable via Ollama. Ensure Ollama is running and 'qwen2.5:1.5b' or 'sajagguard-qwen' is installed.",
+                status=503,
+            )
+            return
+
+        context = format_assessment_context(report)
+        prompt = (
+            f"{context}\n\n"
+            f"User Question: Provide a short SajagGuard AI risk briefing with:\n"
+            f"1) Exact scores and their exact labels (Overall, Flood, Landslide) from the context.\n"
+            f"2) Key terrain/weather reason (rain, elevation, and measured slope).\n"
+            f"3) Top 3 practical action steps for the household or ward.\n"
+            f"4) Brief reminder on official DHM/ICIMOD cross-check."
+        )
+
+        messages: list[dict[str, str]] = []
+        if not ai_status["is_specialized"]:
+            messages.append(
+                {
+                    "role": "system",
+                    "content": (
+                        "You are SajagGuard AI, a Nepal flood and landslide preparedness assistant. "
+                        "Only cite numbers present in the Assessment Context. You cannot inspect uploaded photos."
+                    ),
+                }
+            )
+        messages.append({"role": "user", "content": prompt})
+
+        try:
+            result = call_ollama_chat(ai_status["model"], messages)
+            result["specialized"] = ai_status["is_specialized"]
+            self.send_json(result)
+        except urllib.error.URLError as exc:
+            self.send_error_json(f"Failed to contact local Ollama server: {exc}", status=502)
+        except Exception as exc:
+            self.send_error_json(f"Local AI briefing failed: {exc}", status=502)
+
+    def handle_ai_chat(self, body: dict[str, Any]) -> None:
+        ai_status = get_ollama_status()
+        if not ai_status["ready"] or not ai_status["model"]:
+            self.send_error_json(
+                "Local Qwen model is not reachable via Ollama. Ensure Ollama is running and 'qwen2.5:1.5b' or 'sajagguard-qwen' is installed.",
+                status=503,
+            )
+            return
+
+        user_msg = str(body.get("message") or "").strip()
+        if not user_msg:
+            self.send_error_json("Please enter a question for SajagGuard AI.", status=400)
+            return
+        if len(user_msg) > MAX_CHAT_MESSAGE_LEN:
+            self.send_error_json(f"Message is too long (max {MAX_CHAT_MESSAGE_LEN} characters).", status=400)
+            return
+
+        base_report = load_report_from_body(body)
+        report, auto_fetched = resolve_place_from_question(user_msg, base_report)
+        context = format_assessment_context(report)
+
+        messages: list[dict[str, str]] = []
+        if not ai_status["is_specialized"]:
+            messages.append(
+                {
+                    "role": "system",
+                    "content": (
+                        "You are SajagGuard AI, a Nepal flood and landslide preparedness assistant. "
+                        "Only cite numbers present in the Assessment Context. You cannot inspect uploaded photos."
+                    ),
+                }
+            )
+
+        # If a new Nepal place was just looked up, avoid feeding prior turns about a different city
+        if not auto_fetched:
+            raw_history = body.get("history")
+            if isinstance(raw_history, list):
+                for turn in raw_history[-MAX_CHAT_HISTORY_TURNS:]:
+                    if not isinstance(turn, dict):
+                        continue
+                    role = str(turn.get("role") or "")
+                    content = str(turn.get("content") or "").strip()
+                    if role in ("user", "assistant") and content:
+                        messages.append({"role": role, "content": content[:MAX_CHAT_MESSAGE_LEN]})
+
+        messages.append(
+            {
+                "role": "user",
+                "content": f"{context}\n\nUser Question: {user_msg}",
+            }
+        )
+
+        try:
+            result = call_ollama_chat(ai_status["model"], messages)
+            result["specialized"] = ai_status["is_specialized"]
+            result["auto_fetched_place"] = bool(auto_fetched)
+            if auto_fetched and report is not None:
+                result["resolved_report"] = report
+            self.send_json(result)
+        except urllib.error.URLError as exc:
+            self.send_error_json(f"Failed to contact local Ollama server: {exc}", status=502)
+        except Exception as exc:
+            self.send_error_json(f"Local AI chat failed: {exc}", status=502)
+
     def do_POST(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
-        if parsed.path != "/api/analyze":
+        if parsed.path not in ("/api/analyze", "/api/ai/advise", "/api/ai/chat"):
             self.send_error_json("Not found.", status=404)
             return
 
@@ -741,6 +1284,14 @@ class SajagGuardHandler(BaseHTTPRequestHandler):
             return
         except json.JSONDecodeError:
             self.send_error_json("Invalid JSON body.", status=400)
+            return
+
+        if parsed.path == "/api/ai/advise":
+            self.handle_ai_advise(body)
+            return
+
+        if parsed.path == "/api/ai/chat":
+            self.handle_ai_chat(body)
             return
 
         try:

@@ -34,10 +34,14 @@
       <nav class="flex items-center gap-4 text-sm text-slate-300">
         <a href="#evaluator" class="hover:text-emerald-400 transition">Risk Evaluator</a>
         <a href="#forecast" class="hover:text-emerald-400 transition">Tomorrow's Forecast</a>
+        <a href="#ai-assistant" class="hover:text-emerald-400 transition">AI Assistant</a>
         <a href="#history" class="hover:text-emerald-400 transition">History</a>
         <a href="#icimod" class="hover:text-emerald-400 transition">ICIMOD Flood Tool</a>
         <span id="backendStatusPill" class="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-slate-800 border border-slate-700 text-slate-400">
           Checking backend...
+        </span>
+        <span id="aiStatusPill" class="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-slate-800 border border-slate-700 text-slate-400">
+          Checking Qwen...
         </span>
       </nav>
     </div>
@@ -378,6 +382,92 @@
               <li class="text-slate-500">Recommendations tailored to your risk level will appear here.</li>
             </ul>
           </div>
+        </div>
+
+        <!-- LOCAL QWEN AI ASSISTANT -->
+        <div id="ai-assistant" class="glass-card rounded-2xl p-6 space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 class="text-base font-bold text-white flex items-center gap-2">
+                <span>🤖</span> SajagGuard AI Assistant
+                <span id="aiModelBadge" class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-800 border border-slate-700 text-slate-300">
+                  Local Qwen 2.5 1.5B
+                </span>
+              </h3>
+              <p class="text-xs text-slate-400 mt-0.5">
+                Grounded in your live weather, elevation, slope &amp; risk scores. Runs 100% locally via Ollama (text-only; does not inspect photos).
+              </p>
+            </div>
+            <div class="flex flex-wrap gap-2 no-print">
+              <button
+                id="aiBriefEnBtn"
+                type="button"
+                onclick="generateAiBriefing('en')"
+                class="px-3 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-emerald-200 text-xs font-semibold transition"
+              >
+                ✨ AI Briefing (EN)
+              </button>
+              <button
+                id="aiBriefNeBtn"
+                type="button"
+                onclick="generateAiBriefing('ne')"
+                class="px-3 py-1.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/40 text-cyan-200 text-xs font-semibold transition"
+              >
+                नेपालीमा सारांश
+              </button>
+              <button
+                type="button"
+                onclick="clearAiChat()"
+                class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-300 text-xs font-semibold transition"
+              >
+                Clear
+              </button>
+            </div>
+          </div>
+
+          <div id="aiBriefingBox" class="hidden rounded-xl border border-emerald-500/30 bg-slate-900/80 p-4 text-xs text-slate-200 space-y-2">
+            <div class="flex items-center justify-between text-[11px] text-emerald-300 font-semibold">
+              <span id="aiBriefingTitle">AI Risk Briefing</span>
+              <span id="aiBriefingMeta" class="text-slate-400 font-normal"></span>
+            </div>
+            <div id="aiBriefingContent" class="leading-relaxed space-y-1.5"></div>
+          </div>
+
+          <div class="flex flex-wrap gap-2 no-print">
+            <button type="button" onclick="askAiQuick('What is the flood and landslide condition of Pokhara tomorrow and any suggestions?')" class="px-2.5 py-1 rounded-full bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[11px] text-slate-300 transition">
+              Check Pokhara live
+            </button>
+            <button type="button" onclick="askAiQuick('Give me safety suggestions based on this website prediction.')" class="px-2.5 py-1 rounded-full bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[11px] text-slate-300 transition">
+              Safety suggestions
+            </button>
+            <button type="button" onclick="askAiQuick('How does ICIMOD upstream flood risk affect this location?')" class="px-2.5 py-1 rounded-full bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[11px] text-slate-300 transition">
+              Upstream flood check?
+            </button>
+            <button type="button" onclick="askAiQuick('Can you inspect my uploaded photos?')" class="px-2.5 py-1 rounded-full bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[11px] text-slate-300 transition">
+              Are my photos checked?
+            </button>
+          </div>
+
+          <div id="aiChatMessages" class="space-y-2 max-h-64 overflow-y-auto pr-1 text-xs">
+            <p class="text-slate-500">Click <strong class="text-emerald-300">AI Briefing (EN)</strong> or ask a question below about the current site report.</p>
+          </div>
+
+          <form onsubmit="sendAiChat(event)" class="flex gap-2 no-print">
+            <input
+              id="aiChatInput"
+              type="text"
+              maxlength="1200"
+              placeholder="Ask Qwen about this site's flood/landslide risk (English recommended)..."
+              class="flex-1 bg-slate-900/90 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white placeholder-slate-400 focus:outline-none focus:border-emerald-400"
+            />
+            <button
+              id="aiSendBtn"
+              type="submit"
+              class="px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs transition"
+            >
+              Ask AI
+            </button>
+          </form>
         </div>
 
       </div>

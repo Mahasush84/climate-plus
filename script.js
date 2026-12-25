@@ -3,6 +3,9 @@ let currentLabel = 'Kathmandu Valley';
 let uploadedPhotos = [];
 let lastReport = null;
 let backendAvailable = false;
+let aiAvailable = false;
+let aiModelName = null;
+let aiChatHistory = [];
 
 function escapeHtml(str) {
   return String(str ?? '')
@@ -72,12 +75,297 @@ async function checkBackend() {
     if (data && data.status === 'ok') {
       backendAvailable = true;
       updateBackendPill(true, `Python API · ${data.assessments_count} saved`);
+      applyAiStatus(data.ai);
       await loadHistory();
       return;
     }
   } catch (_) {}
   backendAvailable = false;
   updateBackendPill(false, 'Browser-Only Mode');
+  applyAiStatus(null);
+}
+
+function applyAiStatus(ai) {
+  const pill = document.getElementById('aiStatusPill');
+  const badge = document.getElementById('aiModelBadge');
+  if (ai && ai.ready && ai.model) {
+    aiAvailable = true;
+    aiModelName = ai.model;
+    const tag = ai.is_specialized ? `${ai.model} (Local)` : `${ai.model} (Base)`;
+    if (pill) {
+      pill.textContent = `🤖 ${ai.model.split(':')[0]}`;
+      pill.className = 'px-2.5 py-1 rounded-full text-[11px] font-semibold bg-cyan-500/15 border border-cyan-400/40 text-cyan-300';
+      pill.title = `Ollama local model ready: ${ai.model}`;
+    }
+    if (badge) {
+      badge.textContent = tag;
+      badge.className = 'px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/15 border border-emerald-400/40 text-emerald-300';
+    }
+  } else {
+    aiAvailable = false;
+    aiModelName = null;
+    if (pill) {
+      pill.textContent = 'AI Offline';
+      pill.className = 'px-2.5 py-1 rounded-full text-[11px] font-semibold bg-slate-800 border border-slate-700 text-slate-400';
+      pill.title = 'Start Ollama and Python backend to enable Qwen 2.5 1.5B';
+    }
+    if (badge) {
+      badge.textContent = 'Ollama Offline';
+      badge.className = 'px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/15 border border-amber-400/30 text-amber-300';
+    }
+  }
+}
+
+function formatSimpleMarkdown(text) {
+  const safe = escapeHtml(text || '');
+  const lines = safe.split(/\r?\n/);
+  let html = '';
+  let inList = false;
+
+  const formatInline = (line) =>
+    line
+      .replace(/\*\*(.+?)\*\*/g, '<strong class="text-white font-semibold">$1</strong>')
+      .replace(/\*([^*]+?)\*/g, '<em class="text-slate-300">$1</em>');
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) {
+      if (inList) {
+        html += '</ul>';
+        inList = false;
+      }
+      continue;
+    }
+    if (/^[-•]\s+/.test(trimmed) || /^\d+\)\s+/.test(trimmed) || /^\d+\.\s+/.test(trimmed)) {
+      if (!inList) {
+        html += '<ul class="list-disc pl-4 space-y-1">';
+        inList = true;
+      }
+      const item = trimmed.replace(/^([-•]|\d+[.)])\s+/, '');
+      html += `<li>${formatInline(item)}</li>`;
+    } else {
+      if (inList) {
+        html += '</ul>';
+        inList = false;
+      }
+      html += `<p>${formatInline(trimmed)}</p>`;
+    }
+  }
+  if (inList) html += '</ul>';
+  return html;
+}
+
+function setAiButtonsDisabled(disabled) {
+  ['aiBriefEnBtn', 'aiBriefNeBtn', 'aiSendBtn'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.disabled = disabled;
+  });
+}
+
+async function generateAiBriefing(language = 'en') {
+  const box = document.getElementById('aiBriefingBox');
+  const title = document.getElementById('aiBriefingTitle');
+  const meta = document.getElementById('aiBriefingMeta');
+  const content = document.getElementById('aiBriefingContent');
+  if (!box || !content) return;
+
+  if (!backendAvailable) {
+    box.classList.remove('hidden');
+    title.textContent = 'Backend Required';
+    meta.textContent = '';
+    content.innerHTML = '<p class="text-amber-300">Run <code class="text-white">python app.py</code> with Ollama active to use local Qwen 2.5 1.5B.</p>';
+    return;
+  }
+  if (!lastReport) {
+    box.classList.remove('hidden');
+    title.textContent = 'No Report Yet';
+    meta.textContent = '';
+    content.innerHTML = '<p class="text-amber-300">Please run a site risk analysis first so Qwen can ground its briefing in live data.</p>';
+    return;
+  }
+
+  setAiButtonsDisabled(true);
+  box.classList.remove('hidden');
+  title.textContent = language === 'ne' ? 'नेपाली जोखिम सारांश तयार हुँदैछ...' : 'Generating AI Risk Briefing...';
+  meta.textContent = aiModelName || 'Qwen';
+  content.innerHTML = '<p class="text-slate-400">Thinking locally on your PC...</p>';
+
+  try {
+    const res = await fetch('/api/ai/advise', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        report_id: lastReport.id || null,
+        report: lastReport,
+        language
+      })
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      title.textContent = 'AI Unavailable';
+      meta.textContent = '';
+      content.innerHTML = `<p class="text-rose-300">${escapeHtml(data.error || 'Could not generate AI briefing.')}</p>`;
+      return;
+    }
+    title.textContent = language === 'ne' ? 'नेपाली जोखिम सारांश' : 'AI Risk Briefing';
+    meta.textContent = `${data.model} · ${(data.latency_ms / 1000).toFixed(1)}s`;
+    content.innerHTML = formatSimpleMarkdown(data.reply);
+    applyAiStatus({ ready: true, model: data.model, is_specialized: data.specialized });
+  } catch (_) {
+    title.textContent = 'Connection Error';
+    meta.textContent = '';
+    content.innerHTML = '<p class="text-rose-300">Could not reach the local Python/Ollama backend.</p>';
+  } finally {
+    setAiButtonsDisabled(false);
+  }
+}
+
+function renderAiChat() {
+  const container = document.getElementById('aiChatMessages');
+  if (!container) return;
+  if (aiChatHistory.length === 0) {
+    container.innerHTML = '<p class="text-slate-500">Click <strong class="text-emerald-300">AI Briefing (EN)</strong> or ask about any place in Nepal (e.g., <em>"What is the flood condition in Birgunj?"</em>).</p>';
+    return;
+  }
+  container.innerHTML = aiChatHistory.map((msg, idx) => {
+    if (msg.role === 'user') {
+      return `
+        <div class="flex justify-end">
+          <div class="max-w-[85%] rounded-xl bg-emerald-500/20 border border-emerald-400/30 px-3 py-2 text-emerald-100">
+            ${escapeHtml(msg.content)}
+          </div>
+        </div>
+      `;
+    }
+    let resolvedCard = '';
+    if (msg.resolvedReport) {
+      const r = msg.resolvedReport;
+      const c = r.coordinates || {};
+      const s = r.scores || {};
+      const f = r.forecast || {};
+      const slopeTxt = c.slope_deg !== null && c.slope_deg !== undefined ? ` · Slope ${Number(c.slope_deg).toFixed(1)}°` : '';
+      resolvedCard = `
+        <div class="mt-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+          <span class="text-emerald-200">
+            📍 <strong>${escapeHtml(r.location_label)}</strong> — Overall <strong>${escapeHtml(s.overall)}/100</strong> (Flood ${escapeHtml(s.flood)}, Landslide ${escapeHtml(s.landslide)}) · Rain ${escapeHtml(f.rain_mm)} mm · Elev ${escapeHtml(c.elevation_m)} m${escapeHtml(slopeTxt)}
+          </span>
+          <button type="button" onclick="loadResolvedReport(${idx})" class="px-2 py-0.5 rounded bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-[10px] no-print">
+            Load on Map
+          </button>
+        </div>
+      `;
+    }
+    return `
+      <div class="flex justify-start">
+        <div class="max-w-[90%] rounded-xl bg-slate-900/90 border border-slate-700 px-3 py-2 text-slate-200 space-y-1">
+          <div class="text-[10px] text-cyan-300 font-semibold">${escapeHtml(msg.meta || 'SajagGuard AI')}</div>
+          <div class="leading-relaxed space-y-1">${formatSimpleMarkdown(msg.content)}</div>
+          ${resolvedCard}
+        </div>
+      </div>
+    `;
+  }).join('');
+  container.scrollTop = container.scrollHeight;
+}
+
+function loadResolvedReport(index) {
+  const msg = aiChatHistory[index];
+  if (!msg || !msg.resolvedReport) return;
+  const r = msg.resolvedReport;
+  const c = r.coordinates || {};
+  setCoords(c.lat, c.lng, r.location_label || 'Selected Location');
+  setFocus(r.hazard_focus || 'combined');
+  renderReport(r);
+  const status = document.getElementById('statusMsg');
+  if (status) {
+    status.classList.remove('hidden');
+    status.textContent = `Loaded live prediction for ${r.location_label} from SajagGuard AI chat.`;
+  }
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+function clearAiChat() {
+  aiChatHistory = [];
+  const box = document.getElementById('aiBriefingBox');
+  if (box) box.classList.add('hidden');
+  renderAiChat();
+}
+
+function askAiQuick(question) {
+  const input = document.getElementById('aiChatInput');
+  if (input) input.value = question;
+  sendAiChat(null, question);
+}
+
+async function sendAiChat(e, forcedText = null) {
+  if (e) e.preventDefault();
+  const input = document.getElementById('aiChatInput');
+  const message = (forcedText !== null ? forcedText : (input ? input.value : '')).trim();
+  if (!message) return;
+
+  if (!backendAvailable) {
+    aiChatHistory.push({ role: 'user', content: message });
+    aiChatHistory.push({
+      role: 'assistant',
+      meta: 'Offline',
+      content: 'Start **python app.py** with Ollama running to chat with local **qwen2.5:1.5b**.'
+    });
+    renderAiChat();
+    if (input) input.value = '';
+    return;
+  }
+
+  const priorHistory = aiChatHistory
+    .filter(m => m.role === 'user' || (m.role === 'assistant' && m.meta !== 'Error' && m.meta !== 'Offline'))
+    .slice(-8)
+    .map(m => ({ role: m.role, content: m.content }));
+
+  aiChatHistory.push({ role: 'user', content: message });
+  aiChatHistory.push({ role: 'assistant', meta: aiModelName || 'Qwen', content: 'Thinking locally...' });
+  renderAiChat();
+  if (input) input.value = '';
+  setAiButtonsDisabled(true);
+
+  try {
+    const res = await fetch('/api/ai/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        message,
+        report_id: lastReport ? lastReport.id || null : null,
+        report: lastReport || null,
+        history: priorHistory
+      })
+    });
+    const data = await res.json();
+    aiChatHistory.pop();
+    if (!res.ok) {
+      aiChatHistory.push({
+        role: 'assistant',
+        meta: 'Error',
+        content: data.error || 'Could not get a response from local Qwen.'
+      });
+    } else {
+      const placeTag = data.auto_fetched_place ? ' · Live Site Lookup' : '';
+      aiChatHistory.push({
+        role: 'assistant',
+        meta: `${data.model} · ${(data.latency_ms / 1000).toFixed(1)}s${placeTag}`,
+        content: data.reply,
+        resolvedReport: data.resolved_report || null
+      });
+      applyAiStatus({ ready: true, model: data.model, is_specialized: data.specialized });
+    }
+  } catch (_) {
+    aiChatHistory.pop();
+    aiChatHistory.push({
+      role: 'assistant',
+      meta: 'Error',
+      content: 'Could not reach the local Python/Ollama backend.'
+    });
+  } finally {
+    renderAiChat();
+    setAiButtonsDisabled(false);
+  }
 }
 
 function updateBackendPill(isOnline, text) {
