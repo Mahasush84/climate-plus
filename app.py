@@ -474,10 +474,27 @@ def compass_aspect(dz_dx: float, dz_dy: float) -> str:
     return directions[idx]
 
 
+def fetch_batch_elevations(points: list[tuple[float, float]]) -> list[float] | None:
+    """Batch-fetch elevations via fast Open-Meteo DEM API (up to 100 points per call)."""
+    if not points:
+        return []
+    lats = ",".join(f"{p[0]:.5f}" for p in points)
+    lngs = ",".join(f"{p[1]:.5f}" for p in points)
+    url = f"https://api.open-meteo.com/v1/elevation?latitude={lats}&longitude={lngs}"
+    try:
+        data = fetch_json(url, timeout=8)
+        elevs = data.get("elevation")
+        if isinstance(elevs, list) and len(elevs) == len(points):
+            return [float(e) for e in elevs]
+    except Exception:
+        pass
+    return None
+
+
 def fetch_elevation_and_slope(lat: float, lng: float) -> dict[str, Any]:
     """
-    Query Open-Elevation for center + N/S/E/W neighbors (~100 m spacing)
-    to compute actual terrain slope (degrees) and downslope aspect.
+    Compute actual terrain slope (degrees) and downslope aspect from a 5-point
+    (~100 m spacing) elevation stencil. Uses fast Open-Meteo DEM first, then Open-Elevation.
     """
     step_m = 100.0
     d_lat = step_m / 111_320.0
@@ -491,6 +508,23 @@ def fetch_elevation_and_slope(lat: float, lng: float) -> dict[str, Any]:
         (lat, lng + d_lng),   # 3: east
         (lat, lng - d_lng),   # 4: west
     ]
+
+    # 1) Fast Open-Meteo DEM API
+    elevs = fetch_batch_elevations(points)
+    if elevs is not None and len(elevs) == 5:
+        z_c, z_n, z_s, z_e, z_w = elevs
+        dz_dx = (z_e - z_w) / (2.0 * step_m)
+        dz_dy = (z_n - z_s) / (2.0 * step_m)
+        slope_rad = math.atan(math.sqrt(dz_dx * dz_dx + dz_dy * dz_dy))
+        slope_deg = round(math.degrees(slope_rad), 1)
+        return {
+            "elevation_m": round(z_c),
+            "slope_deg": slope_deg,
+            "slope_aspect": compass_aspect(dz_dx, dz_dy),
+            "source": "Open-Meteo DEM (5-point terrain grid)",
+        }
+
+    # 2) Fallback: Open-Elevation API
     loc_param = "|".join(f"{p_lat:.5f},{p_lng:.5f}" for p_lat, p_lng in points)
     url = f"https://api.open-elevation.com/api/v1/lookup?locations={loc_param}"
 
@@ -524,6 +558,155 @@ def fetch_elevation_and_slope(lat: float, lng: float) -> dict[str, Any]:
         "slope_deg": None,
         "slope_aspect": None,
         "source": "fallback",
+    }
+
+
+def haversine_km(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
+    r = 6371.0
+    p1 = math.radians(lat1)
+    p2 = math.radians(lat2)
+    dp = math.radians(lat2 - lat1)
+    dl = math.radians(lng2 - lng1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return round(2 * r * math.atan2(math.sqrt(a), math.sqrt(1 - a)), 2)
+
+
+def reverse_geocode_place(lat: float, lng: float) -> dict[str, Any]:
+    params = urllib.parse.urlencode(
+        {
+            "lat": f"{lat:.5f}",
+            "lon": f"{lng:.5f}",
+            "format": "jsonv2",
+            "zoom": "14",
+            "accept-language": "en",
+        }
+    )
+    url = f"https://nominatim.openstreetmap.org/reverse?{params}"
+    try:
+        data = fetch_json(url, timeout=6)
+        addr = data.get("address") or {}
+        parts = []
+        for key in ("suburb", "neighbourhood", "village", "town", "city", "municipality", "county", "state"):
+            val = addr.get(key)
+            if val and val not in parts:
+                parts.append(val)
+            if len(parts) >= 2:
+                break
+        label = ", ".join(parts) if parts else (data.get("name") or f"Location ({lat:.4f}, {lng:.4f})")
+        return {
+            "label": label,
+            "display_name": data.get("display_name") or label,
+            "country": addr.get("country"),
+        }
+    except Exception:
+        return {
+            "label": "",
+            "display_name": f"{lat:.4f}, {lng:.4f}",
+            "country": None,
+        }
+
+
+def find_nearest_hazard_site(
+    center_lat: float,
+    center_lng: float,
+    hazard_type: str,
+    base_label: str = "",
+) -> dict[str, Any]:
+    """
+    Scan 16 real terrain locations around (center_lat, center_lng) at 2 km and 5 km
+    across all 8 compass directions (80 coordinates in one fast Open-Meteo DEM batch).
+    - hazard_type='landslide': picks the steepest measured local slope.
+    - hazard_type='flood': picks the lowest, flattest valley/basin site.
+    """
+    cos_lat = max(0.1, math.cos(math.radians(center_lat)))
+    directions = [
+        ("N", 0.0, 1.0),
+        ("NE", 0.7071, 0.7071),
+        ("E", 1.0, 0.0),
+        ("SE", 0.7071, -0.7071),
+        ("S", 0.0, -1.0),
+        ("SW", -0.7071, -0.7071),
+        ("W", -1.0, 0.0),
+        ("NW", -0.7071, 0.7071),
+    ]
+    radii_km = [2.0, 5.0]
+    step_m = 100.0
+    d_lat_s = step_m / 111_320.0
+    d_lng_s = step_m / (111_320.0 * cos_lat)
+
+    candidates: list[dict[str, Any]] = []
+    all_points: list[tuple[float, float]] = []
+
+    for radius in radii_km:
+        for d_name, ex, ny in directions:
+            p_lat = center_lat + (radius * 1000.0 * ny) / 111_320.0
+            p_lng = center_lng + (radius * 1000.0 * ex) / (111_320.0 * cos_lat)
+            candidates.append(
+                {
+                    "lat": p_lat,
+                    "lng": p_lng,
+                    "dir": d_name,
+                    "radius_km": radius,
+                    "distance_km": haversine_km(center_lat, center_lng, p_lat, p_lng),
+                }
+            )
+            # 5-point slope stencil per candidate
+            all_points.extend(
+                [
+                    (p_lat, p_lng),
+                    (p_lat + d_lat_s, p_lng),
+                    (p_lat - d_lat_s, p_lng),
+                    (p_lat, p_lng + d_lng_s),
+                    (p_lat, p_lng - d_lng_s),
+                ]
+            )
+
+    elevs = fetch_batch_elevations(all_points)
+    if elevs is None or len(elevs) != len(all_points):
+        raise RuntimeError("Could not fetch surrounding terrain elevation data.")
+
+    scored: list[dict[str, Any]] = []
+    for i, cand in enumerate(candidates):
+        z_c, z_n, z_s, z_e, z_w = elevs[i * 5 : (i + 1) * 5]
+        dz_dx = (z_e - z_w) / (2.0 * step_m)
+        dz_dy = (z_n - z_s) / (2.0 * step_m)
+        slope_deg = round(math.degrees(math.atan(math.sqrt(dz_dx * dz_dx + dz_dy * dz_dy))), 1)
+        entry = {
+            **cand,
+            "elevation_m": round(z_c),
+            "slope_deg": slope_deg,
+            "slope_aspect": compass_aspect(dz_dx, dz_dy),
+        }
+        scored.append(entry)
+
+    if hazard_type == "landslide":
+        # Highest steepness wins; break ties by higher elevation then closer distance
+        best = max(scored, key=lambda s: (s["slope_deg"], s["elevation_m"], -s["distance_km"]))
+        profile_tag = "Nearest High Landslide Slope"
+    else:
+        # Lowest elevation + flattest slope wins (where runoff/waterlogging pools)
+        best = min(scored, key=lambda s: (s["elevation_m"] + s["slope_deg"] * 8.0, s["distance_km"]))
+        profile_tag = "Nearest Low Flood Basin"
+
+    geo = reverse_geocode_place(best["lat"], best["lng"])
+    short_base = base_label.split(",")[0].split("(")[0].strip() or "Selected Area"
+    place_name = geo["label"] or f"{best['dir']} of {short_base}"
+    label = f"{place_name} ({profile_tag} · {best['distance_km']} km {best['dir']})"
+
+    return {
+        "hazard_type": hazard_type,
+        "lat": round(best["lat"], 5),
+        "lng": round(best["lng"], 5),
+        "label": label,
+        "place_name": place_name,
+        "direction": best["dir"],
+        "distance_km": best["distance_km"],
+        "elevation_m": best["elevation_m"],
+        "slope_deg": best["slope_deg"],
+        "slope_aspect": best["slope_aspect"],
+        "search_radius_km": max(radii_km),
+        "candidates_scanned": len(scored),
+        "source": "Open-Meteo DEM (16-site 5-point terrain scan)",
     }
 
 
@@ -973,42 +1156,32 @@ class SajagGuardHandler(BaseHTTPRequestHandler):
             if not (-90 <= lat <= 90 and -180 <= lng <= 180):
                 self.send_error_json("Coordinates out of valid range.", status=400)
                 return
-            params = urllib.parse.urlencode(
-                {
-                    "lat": f"{lat:.5f}",
-                    "lon": f"{lng:.5f}",
-                    "format": "jsonv2",
-                    "zoom": "14",
-                    "accept-language": "en",
-                }
-            )
-            url = f"https://nominatim.openstreetmap.org/reverse?{params}"
+            geo = reverse_geocode_place(lat, lng)
+            if not geo["label"]:
+                geo["label"] = "Your Current Location"
+            self.send_json(geo)
+            return
+
+        if path == "/api/nearest-hazard":
             try:
-                data = fetch_json(url, timeout=6)
-                addr = data.get("address") or {}
-                parts = []
-                for key in ("suburb", "neighbourhood", "village", "town", "city", "municipality", "county", "state"):
-                    val = addr.get(key)
-                    if val and val not in parts:
-                        parts.append(val)
-                    if len(parts) >= 2:
-                        break
-                label = ", ".join(parts) if parts else (data.get("name") or f"Your Location ({lat:.4f}, {lng:.4f})")
-                self.send_json(
-                    {
-                        "label": label,
-                        "display_name": data.get("display_name") or label,
-                        "country": addr.get("country"),
-                    }
-                )
-            except Exception:
-                self.send_json(
-                    {
-                        "label": "Your Current Location",
-                        "display_name": f"{lat:.4f}, {lng:.4f}",
-                        "country": None,
-                    }
-                )
+                lat = float((query.get("lat") or [""])[0])
+                lng = float((query.get("lng") or [""])[0])
+            except (TypeError, ValueError):
+                self.send_error_json("Valid numeric 'lat' and 'lng' are required.", status=400)
+                return
+            if not (-90 <= lat <= 90 and -180 <= lng <= 180):
+                self.send_error_json("Coordinates out of valid range.", status=400)
+                return
+            hazard_type = str((query.get("type") or ["landslide"])[0]).strip().lower()
+            if hazard_type not in ("landslide", "flood"):
+                self.send_error_json("Parameter 'type' must be 'landslide' or 'flood'.", status=400)
+                return
+            base_label = str((query.get("label") or [""])[0]).strip()[:120]
+            try:
+                result = find_nearest_hazard_site(lat, lng, hazard_type, base_label)
+                self.send_json(result)
+            except Exception as exc:
+                self.send_error_json(f"Nearest hazard terrain scan failed: {exc}", status=502)
             return
 
         if path == "/api/history":

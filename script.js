@@ -1,5 +1,6 @@
 let currentFocus = 'combined';
 let currentLabel = 'Kathmandu Valley';
+let baseCenter = { lat: 27.7172, lng: 85.3240, label: 'Kathmandu Valley' };
 let uploadedPhotos = [];
 let lastReport = null;
 let backendAvailable = false;
@@ -16,7 +17,19 @@ function escapeHtml(str) {
     .replace(/'/g, '&#39;');
 }
 
-function setCoords(lat, lng, label) {
+function shortPlaceName(label) {
+  return String(label || 'location').split(',')[0].split('(')[0].trim() || 'location';
+}
+
+function updatePresetLabels(baseLabel) {
+  const short = shortPlaceName(baseLabel);
+  const lsSub = document.getElementById('presetLandslideSub');
+  const flSub = document.getElementById('presetFloodSub');
+  if (lsSub) lsSub.textContent = `Steepest slope near ${short}`;
+  if (flSub) flSub.textContent = `Lowest basin near ${short}`;
+}
+
+function setCoords(lat, lng, label, updateBase = true) {
   const latNum = Number(lat).toFixed(4);
   const lngNum = Number(lng).toFixed(4);
   document.getElementById('latInput').value = latNum;
@@ -28,6 +41,15 @@ function setCoords(lat, lng, label) {
       `Selected: ${label} (${latNum}, ${lngNum})`;
   }
 
+  if (updateBase) {
+    baseCenter = {
+      lat: Number(lat),
+      lng: Number(lng),
+      label: label || currentLabel || 'Selected Area'
+    };
+    updatePresetLabels(baseCenter.label);
+  }
+
   document.getElementById('googleMapFrame').src =
     `https://maps.google.com/maps?q=${latNum},${lngNum}&z=15&output=embed`;
 }
@@ -36,7 +58,7 @@ function updateMarkerFromInputs() {
   const lat = parseFloat(document.getElementById('latInput').value);
   const lng = parseFloat(document.getElementById('lngInput').value);
   if (!isNaN(lat) && !isNaN(lng)) {
-    setCoords(lat, lng, 'Manual Coordinates');
+    setCoords(lat, lng, 'Manual Coordinates', true);
   }
 }
 
@@ -50,15 +72,106 @@ function setFocus(focus) {
   });
 }
 
-function loadPreset(type) {
-  if (type === 'hillside') {
-    setCoords(27.6285, 85.3168, 'Lalitpur Steep Hillside (Demo Preset A)');
-    setFocus('landslide');
-  } else {
-    setCoords(27.6900, 85.2975, 'Kuleshwor Riverbank Street (Demo Preset B)');
-    setFocus('flood');
+async function findNearestHazardBrowserFallback(centerLat, centerLng, hazardType, baseLabel) {
+  const cosLat = Math.max(0.1, Math.cos(centerLat * Math.PI / 180));
+  const dirs = [
+    ['N', 0, 1], ['NE', 0.7071, 0.7071], ['E', 1, 0], ['SE', 0.7071, -0.7071],
+    ['S', 0, -1], ['SW', -0.7071, -0.7071], ['W', -1, 0], ['NW', -0.7071, 0.7071]
+  ];
+  const radii = [2, 5];
+  const stepM = 100;
+  const dLatS = stepM / 111320;
+  const dLngS = stepM / (111320 * cosLat);
+  const candidates = [];
+  const allLats = [];
+  const allLngs = [];
+
+  for (const r of radii) {
+    for (const [dir, ex, ny] of dirs) {
+      const pLat = centerLat + (r * 1000 * ny) / 111320;
+      const pLng = centerLng + (r * 1000 * ex) / (111320 * cosLat);
+      candidates.push({ lat: pLat, lng: pLng, dir, distance_km: r });
+      const pts = [
+        [pLat, pLng], [pLat + dLatS, pLng], [pLat - dLatS, pLng],
+        [pLat, pLng + dLngS], [pLat, pLng - dLngS]
+      ];
+      for (const [la, ln] of pts) {
+        allLats.push(la.toFixed(5));
+        allLngs.push(ln.toFixed(5));
+      }
+    }
   }
-  runAnalysis();
+  const url = `https://api.open-meteo.com/v1/elevation?latitude=${allLats.join(',')}&longitude=${allLngs.join(',')}`;
+  const res = await fetch(url);
+  const data = await res.json();
+  const elevs = data.elevation || [];
+  if (elevs.length !== candidates.length * 5) {
+    throw new Error('Could not scan surrounding terrain.');
+  }
+
+  const scored = candidates.map((c, i) => {
+    const [zC, zN, zS, zE, zW] = elevs.slice(i * 5, i * 5 + 5);
+    const dzDx = (zE - zW) / (2 * stepM);
+    const dzDy = (zN - zS) / (2 * stepM);
+    const slope = Math.round(Math.atan(Math.sqrt(dzDx * dzDx + dzDy * dzDy)) * 180 / Math.PI * 10) / 10;
+    return { ...c, elevation_m: Math.round(zC), slope_deg: slope };
+  });
+
+  const best = hazardType === 'landslide'
+    ? scored.reduce((a, b) => (b.slope_deg > a.slope_deg || (b.slope_deg === a.slope_deg && b.elevation_m > a.elevation_m) ? b : a))
+    : scored.reduce((a, b) => ((b.elevation_m + b.slope_deg * 8) < (a.elevation_m + a.slope_deg * 8) ? b : a));
+
+  const shortBase = shortPlaceName(baseLabel);
+  const tag = hazardType === 'landslide' ? 'Nearest High Landslide Slope' : 'Nearest Low Flood Basin';
+  return {
+    ...best,
+    place_name: `${best.dir} of ${shortBase}`,
+    label: `${best.dir} of ${shortBase} (${tag} · ${best.distance_km} km)`
+  };
+}
+
+async function loadPreset(type) {
+  const hazardType = (type === 'hillside' || type === 'landslide') ? 'landslide' : 'flood';
+  const status = document.getElementById('statusMsg');
+  const lsBtn = document.getElementById('presetLandslideBtn');
+  const flBtn = document.getElementById('presetFloodBtn');
+  const shortBase = shortPlaceName(baseCenter.label);
+
+  if (lsBtn) lsBtn.disabled = true;
+  if (flBtn) flBtn.disabled = true;
+  status.classList.remove('hidden');
+  status.textContent = hazardType === 'landslide'
+    ? `Scanning 16 terrain sites around ${shortBase} for the steepest landslide-prone slope...`
+    : `Scanning 16 terrain sites around ${shortBase} for the lowest flood/waterlogging basin...`;
+
+  try {
+    let best;
+    if (backendAvailable) {
+      const url = `/api/nearest-hazard?lat=${baseCenter.lat}&lng=${baseCenter.lng}&type=${hazardType}&label=${encodeURIComponent(baseCenter.label)}`;
+      const res = await fetch(url, { cache: 'no-store' });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Terrain scan failed.');
+      best = data;
+    } else {
+      best = await findNearestHazardBrowserFallback(baseCenter.lat, baseCenter.lng, hazardType, baseCenter.label);
+    }
+
+    // Keep baseCenter anchored to the user's chosen city so switching A <-> B stays near that city
+    setCoords(best.lat, best.lng, best.label, false);
+    setFocus(hazardType);
+    await runAnalysis();
+
+    status.classList.remove('hidden');
+    status.textContent = hazardType === 'landslide'
+      ? `Found nearest steep terrain near ${shortBase}: ${best.place_name} (${best.distance_km} km ${best.dir}, ${best.slope_deg}° slope, ${best.elevation_m} m).`
+      : `Found nearest low basin near ${shortBase}: ${best.place_name} (${best.distance_km} km ${best.dir}, ${best.elevation_m} m, ${best.slope_deg}° slope).`;
+  } catch (err) {
+    status.classList.remove('hidden');
+    status.textContent = `Could not find nearest ${hazardType} zone around ${shortBase}: ${err.message || 'try again.'}`;
+  } finally {
+    if (lsBtn) lsBtn.disabled = false;
+    if (flBtn) flBtn.disabled = false;
+  }
 }
 
 async function checkBackend() {

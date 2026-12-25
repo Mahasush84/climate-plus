@@ -90,23 +90,25 @@
           </p>
         </div>
 
-        <!-- DEMO PRESETS -->
+        <!-- DYNAMIC NEAREST-HAZARD PRESETS -->
         <div class="grid grid-cols-2 gap-2 no-print">
           <button
+            id="presetLandslideBtn"
             type="button"
-            onclick="loadPreset('hillside')"
+            onclick="loadPreset('landslide')"
             class="px-3 py-2 rounded-lg text-xs font-semibold bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 transition text-left"
           >
-            ⛰️ Preset A: Lalitpur Hillside<br>
-            <span class="font-normal text-amber-200/80">High Landslide Profile</span>
+            ⛰️ Preset A: Nearest Landslide<br>
+            <span id="presetLandslideSub" class="font-normal text-amber-200/80">Steepest slope near location</span>
           </button>
           <button
+            id="presetFloodBtn"
             type="button"
-            onclick="loadPreset('riverbank')"
+            onclick="loadPreset('flood')"
             class="px-3 py-2 rounded-lg text-xs font-semibold bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 transition text-left"
           >
-            🌊 Preset B: Kuleshwor Riverbank<br>
-            <span class="font-normal text-cyan-200/80">High Flood Profile</span>
+            🌊 Preset B: Nearest Flood<br>
+            <span id="presetFloodSub" class="font-normal text-cyan-200/80">Lowest basin near location</span>
           </button>
         </div>
 
